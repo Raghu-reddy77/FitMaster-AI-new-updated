@@ -8,6 +8,7 @@ let conversationHistory = [];
 let userProfile = null;
 
 let isSendingMessage = false;
+let activeRequestId = 0;
 
 document.addEventListener('DOMContentLoaded', async () => {
   await loadUserProfileData();
@@ -18,6 +19,32 @@ function getChatStorageKey() {
   const user = typeof getCurrentUser === 'function' ? getCurrentUser() : null;
   const userKey = user?.user_id ?? user?.userId ?? user?.id ?? user?.email ?? 'signed-in-user';
   return `fitmaster_bot_chat_${userKey}`;
+}
+
+function normalizeConversationHistory(entries) {
+  if (!Array.isArray(entries)) return [];
+
+  const normalized = [];
+  entries.forEach((entry) => {
+    if (!entry || typeof entry.text !== 'string') return;
+    const content = entry.text.trim();
+    if (!content) return;
+
+    const sender = entry.sender === 'user' ? 'user' : entry.sender === 'bot' ? 'bot' : null;
+    if (!sender) return;
+
+    const role = sender === 'user' ? 'user' : 'assistant';
+    const previous = normalized.at(-1);
+    if (previous?.role === role && previous.content === content) return;
+
+    normalized.push({
+      role,
+      content,
+      sender,
+      time: typeof entry.time === 'string' ? entry.time : ''
+    });
+  });
+  return normalized.slice(-100);
 }
 
 async function loadUserProfileData() {
@@ -42,9 +69,11 @@ function loadChatHistory() {
   if (saved) {
     try {
       const parsed = JSON.parse(saved);
-      conversationHistory = Array.isArray(parsed)
-        ? parsed.filter((message) => ['user', 'bot'].includes(message.sender) && typeof message.text === 'string').slice(-100)
-        : [];
+      conversationHistory = normalizeConversationHistory(parsed).map((entry) => ({
+        sender: entry.sender,
+        text: entry.content,
+        time: entry.time
+      }));
     } catch {}
   }
   renderMessages();
@@ -98,10 +127,8 @@ function formatMarkdown(text) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 
-  // Bold
   html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
 
-  // Bullet points
   const lines = html.split('\n');
   let inList = false;
   let formattedLines = [];
@@ -126,9 +153,6 @@ function formatMarkdown(text) {
   return formattedLines.join('<br>').replace(/<br><ul>/g, '<ul>').replace(/<\/ul><br>/g, '</ul>');
 }
 
-/**
- * Handle form submission
- */
 window.handleChatSubmit = async function(e) {
   e.preventDefault();
   const input = document.getElementById('chat-user-input');
@@ -145,13 +169,16 @@ window.askQuickPrompt = async function(promptText) {
 
 async function processUserMessage(question) {
   if (isSendingMessage) return;
+  const normalizedQuestion = typeof question === 'string' ? question.trim() : '';
+  if (!normalizedQuestion) return;
+
   isSendingMessage = true;
+  const requestId = ++activeRequestId;
   const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-  // Add user message
   conversationHistory.push({
     sender: 'user',
-    text: question,
+    text: normalizedQuestion,
     time: timeStr
   });
   renderMessages();
@@ -162,15 +189,18 @@ async function processUserMessage(question) {
   showTyping(true);
 
   try {
-    const history = conversationHistory.slice(0, -1).slice(-6).map((entry) => ({
-      role: entry.sender === 'bot' ? 'assistant' : 'user',
-      content: entry.text
-    }));
-    const response = await api.post('/ai/chat', { message: question, history });
+    const history = normalizeConversationHistory(conversationHistory)
+      .slice(0, -1)
+      .slice(-6)
+      .map((entry) => ({ role: entry.role, content: entry.content }));
+
+    const response = await api.post('/ai/chat', { message: normalizedQuestion, history });
     const reply = response?.data?.reply;
     if (typeof reply !== 'string' || !reply.trim()) {
       throw new Error('The assistant returned an empty response. Please try again.');
     }
+
+    if (requestId !== activeRequestId) return;
     showTyping(false);
 
     conversationHistory.push({
@@ -182,11 +212,24 @@ async function processUserMessage(question) {
     renderMessages();
     saveChatHistory();
   } catch (error) {
+    if (requestId !== activeRequestId) return;
     showTyping(false);
+
+    const failedIndex = conversationHistory.findLastIndex((entry, index) =>
+      index === conversationHistory.length - 1 && entry.sender === 'user' && entry.text === normalizedQuestion
+    );
+    if (failedIndex >= 0) {
+      conversationHistory.splice(failedIndex, 1);
+      renderMessages();
+      saveChatHistory();
+    }
+
     showToast('Assistant Unavailable', error.message || 'Please try again in a moment.', 'error');
   } finally {
-    isSendingMessage = false;
-    if (sendButton) sendButton.disabled = false;
+    if (requestId === activeRequestId) {
+      isSendingMessage = false;
+      if (sendButton) sendButton.disabled = false;
+    }
   }
 }
 
@@ -202,6 +245,8 @@ function showTyping(show) {
 }
 
 window.clearChatHistory = function() {
+  activeRequestId += 1;
+  isSendingMessage = false;
   localStorage.removeItem(getChatStorageKey());
   conversationHistory = [];
   loadChatHistory();

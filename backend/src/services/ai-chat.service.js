@@ -37,12 +37,27 @@ function buildPersonalization(profileData) {
   };
 }
 
-function createChatContents(history, message, personalization) {
-  const contents = history.map((entry) => ({
-    role: entry.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: entry.content }]
-  }));
+function normalizeChatHistory(history, latestMessage) {
+  const normalized = [];
+  if (!Array.isArray(history)) return normalized;
 
+  const latest = typeof latestMessage === 'string' ? latestMessage.trim() : '';
+  for (const entry of history) {
+    const role = entry?.role === 'assistant' ? 'model' : entry?.role === 'user' ? 'user' : null;
+    const content = typeof entry?.content === 'string' ? entry.content.trim() : '';
+    if (!role || !content) continue;
+
+    const previous = normalized.at(-1);
+    if (previous?.role === role && previous.parts[0].text === content) continue;
+    if (role === 'user' && content === latest) continue;
+
+    normalized.push({ role, parts: [{ text: content }] });
+  }
+  return normalized.slice(-6);
+}
+
+function createChatContents(history, message, personalization) {
+  const contents = normalizeChatHistory(history, message);
   contents.push({
     role: 'user',
     parts: [{
@@ -77,7 +92,8 @@ async function generateChatReply(userId, { message, history = [] }, fetchImpl = 
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
+        'x-goog-api-key': apiKey,
+        'Cache-Control': 'no-store'
       },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
@@ -134,6 +150,8 @@ module.exports = {
   generateChatReply,
   isNutritionRelated,
   buildPersonalization,
+  normalizeChatHistory,
+  createChatContents,
   OUT_OF_SCOPE_REPLY,
   GEMINI_MODEL
 };

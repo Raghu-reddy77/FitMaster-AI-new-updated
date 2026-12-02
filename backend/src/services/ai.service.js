@@ -7,9 +7,7 @@
 const db = require('../config/database');
 const { getDailyProgress } = require('./progress.service');
 const { getUserProfile } = require('./user.service');
-
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
-const AI_SERVICE_TIMEOUT = parseInt(process.env.AI_SERVICE_TIMEOUT, 10) || 5000;
+const { AI_SERVICE_URL, AI_SERVICE_TIMEOUT, AI_SERVICE_API_KEY } = require('../config/ai-service');
 
 /**
  * Generate personalized food and nutrition recommendations
@@ -48,59 +46,73 @@ async function generateRecommendations(userId) {
   };
 
   let aiResponse = null;
+  let fallbackReason = 'service_not_configured';
 
   // Attempt communication with Python microservice
-  try {
+  if (AI_SERVICE_URL) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), AI_SERVICE_TIMEOUT);
+    try {
+      const res = await fetch(`${AI_SERVICE_URL}/recommendations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(AI_SERVICE_API_KEY ? { 'X-Internal-Api-Key': AI_SERVICE_API_KEY } : {})
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
 
-    const res = await fetch(`${AI_SERVICE_URL}/recommendations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
+      if (!res.ok) {
+        throw new Error(`AI service returned HTTP ${res.status}.`);
+      }
 
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
       aiResponse = await res.json();
+      if (!Array.isArray(aiResponse?.recommendations)) {
+        throw new Error('AI service returned an invalid recommendation response.');
+      }
+    } catch (err) {
+      fallbackReason = err.name === 'AbortError' ? 'service_timeout' : 'service_unavailable';
+      console.warn('[AI Service Warning]: Activating rule-based recommendations:', err.message);
+      aiResponse = null;
+    } finally {
+      clearTimeout(timeoutId);
     }
-  } catch (err) {
-    console.warn('[AI Service Warning]: Python microservice unreachable, activating rule-based AI engine:', err.message);
   }
 
-  // If Python microservice was not reached or returned an error, execute Stage 1 Rule-Based Engine
-  if (!aiResponse || !aiResponse.recommendations) {
-    aiResponse = executeRuleBasedRecommendation(payload);
+  if (!aiResponse) {
+    aiResponse = {
+      ...executeRuleBasedRecommendation(payload),
+      status: 'fallback',
+      source: 'rule_based',
+      fallback_reason: fallbackReason
+    };
+  } else {
+    aiResponse.source = 'python_service';
   }
 
   // Persist recommendation record in database
-  try {
-    await db.query(
-      `INSERT INTO ai_recommendations 
-       (user_id, recommendation_date, gap_type, current_calories, current_protein, current_carbs, current_fat, 
-        target_calories, target_protein, target_carbs, target_fat, food_suggestions_json, rationale, model_version)
-       VALUES (?, CURDATE(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        userId,
-        aiResponse.gap_type,
-        payload.daily_intake.calories,
-        payload.daily_intake.protein,
-        payload.daily_intake.carbs,
-        payload.daily_intake.fat,
-        payload.goals.daily_calories,
-        payload.goals.protein_g,
-        payload.goals.carbs_g,
-        payload.goals.fat_g,
-        JSON.stringify(aiResponse.recommendations),
-        aiResponse.rationale,
-        aiResponse.model_version || 'v1.0-rule_based_fallback'
-      ]
-    );
-  } catch (err) {
-    console.error('[AI Recommendation Log Error]:', err.message);
-  }
+  await db.query(
+    `INSERT INTO ai_recommendations
+     (user_id, recommendation_date, gap_type, current_calories, current_protein, current_carbs, current_fat,
+      target_calories, target_protein, target_carbs, target_fat, food_suggestions_json, rationale, model_version)
+     VALUES (?, CURDATE(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      userId,
+      aiResponse.gap_type,
+      payload.daily_intake.calories,
+      payload.daily_intake.protein,
+      payload.daily_intake.carbs,
+      payload.daily_intake.fat,
+      payload.goals.daily_calories,
+      payload.goals.protein_g,
+      payload.goals.carbs_g,
+      payload.goals.fat_g,
+      JSON.stringify(aiResponse.recommendations),
+      aiResponse.rationale,
+      aiResponse.model_version || 'v1.0-rule_based_fallback'
+    ]
+  );
 
   return aiResponse;
 }

@@ -77,9 +77,7 @@ async function createCustomFood(userId, data) {
     throw err;
   }
 
-  const ingredientsJson = ingredients && ingredients.length > 0
-    ? JSON.stringify(ingredients)
-    : null;
+  const ingredientsJson = ingredients === undefined ? null : JSON.stringify(ingredients);
 
   const result = await db.query(
     `INSERT INTO custom_foods
@@ -130,9 +128,7 @@ async function updateCustomFood(userId, customFoodId, data) {
     is_estimated
   } = data;
 
-  const ingredientsJson = ingredients && ingredients.length > 0
-    ? JSON.stringify(ingredients)
-    : null;
+  const ingredientsJson = ingredients === undefined ? null : JSON.stringify(ingredients);
 
   await db.query(
     `UPDATE custom_foods SET

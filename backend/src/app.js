@@ -10,10 +10,16 @@ const apiRoutes = require('./routes/index');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 // Security and Cross-Origin Resource Sharing
 app.use(cors({
-  origin: '*',
+  origin(origin, callback) {
+    callback(null, !origin || allowedOrigins.includes(origin));
+  },
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));

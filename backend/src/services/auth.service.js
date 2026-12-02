@@ -6,9 +6,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../config/database');
-
-const JWT_SECRET = process.env.JWT_SECRET || 'fitmaster_super_secret_jwt_key_2026_academic_project';
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
+const { JWT_SECRET, JWT_EXPIRES_IN } = require('../config/jwt');
 
 /**
  * Register a new user

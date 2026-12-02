@@ -116,6 +116,11 @@ npm start
 ```
 *Port*: `http://localhost:5000` (Backend automatically serves the frontend static client at root `/`)
 
+### Environment and Render deployment
+Copy `.env.example` to `.env` for local development and use a unique, long `JWT_SECRET`. In production, set `NODE_ENV=production`, `JWT_SECRET` (at least 32 random characters), and MySQL `DB_HOST`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` in the backend service; the server now refuses to start if configuration is missing, the persistent database connection fails, or the database would fall back to an ephemeral SQLite file. Changing the JWT secret invalidates existing login tokens.
+
+The frontend calls the same-origin `/api` path because Express serves both the API and frontend. If a separate frontend origin is used, set `CLIENT_URL` to its exact origin (or a comma-separated allowlist). For Render, configure `AI_SERVICE_URL` to the deployed Python service URL (prefer its private service URL), and set the same high-entropy `AI_SERVICE_API_KEY` on both the Node backend and Python service. Set `NODE_ENV=production` on the Python service so its prediction and analytics endpoints require that key. Keep `GEMINI_API_KEY` and all other provider credentials only in the backend environment.
+
 ---
 
 ## 7. Demo Credentials
@@ -136,7 +141,7 @@ The database is pre-seeded with a complete sample user, biometric history, and t
 | **Recall / F1-Score** | **0.9686 (F1)** | **0.9407 (Macro F1)** |
 | **Artifacts** | `rf_nutrition_classifier.pkl` | `keras_nutrition_model.keras` |
 
-Training convergence curves and confusion matrix charts are generated server-side into `ai-service/generated_charts/` and viewable under the **AI Nutrition Assistant** and **Progress Analytics** tabs.
+Training convergence curves are generated from saved training history and served through the authenticated Node API. Confusion-matrix charts are not exposed because per-sample prediction data is not persisted.
 
 ---
 

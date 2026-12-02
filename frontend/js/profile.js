@@ -199,7 +199,11 @@ async function loadUserProfile() {
     if (goal) {
       renderGoalTargets(goal);
     }
-  } catch {
+  } catch (error) {
+    if (!api.isNetworkError(error)) {
+      showToast('Profile Unavailable', error.message || 'Could not load your saved profile.', 'error');
+      return;
+    }
     // Local fallback
     const saved = localStorage.getItem('fitmaster_profile');
     if (saved) {

@@ -15,6 +15,7 @@ process.env.SQLITE_FILE = path.join(os.tmpdir(), `fitmaster-water-target-${proce
 const db = require('../../backend/src/config/database');
 const app = require('../../backend/src/app');
 const jwt = require('../../backend/node_modules/jsonwebtoken');
+const { JWT_SECRET } = require('../../backend/src/config/jwt');
 const userService = require('../../backend/src/services/user.service');
 const waterService = require('../../backend/src/services/water.service');
 const progressService = require('../../backend/src/services/progress.service');
@@ -36,7 +37,7 @@ test('saved hydration target drives water and dashboard calculations without del
   await once(server, 'listening');
   const token = jwt.sign(
     { userId },
-    process.env.JWT_SECRET || 'fitmaster_super_secret_jwt_key_2026_academic_project'
+    JWT_SECRET
   );
   const endpoint = `http://127.0.0.1:${server.address().port}/api/water/goal`;
 

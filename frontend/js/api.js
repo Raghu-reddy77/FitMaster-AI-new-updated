@@ -26,13 +26,21 @@ function showToast(title, message, type = 'success') {
     info: 'ℹ'
   };
 
-  toast.innerHTML = `
-    <div class="toast-icon">${iconMap[type] || '•'}</div>
-    <div class="toast-content">
-      <div class="toast-title">${title}</div>
-      <div class="toast-message">${message}</div>
-    </div>
-  `;
+  const icon = document.createElement('div');
+  icon.className = 'toast-icon';
+  icon.textContent = iconMap[type] || '•';
+
+  const content = document.createElement('div');
+  content.className = 'toast-content';
+  const titleElement = document.createElement('div');
+  titleElement.className = 'toast-title';
+  titleElement.textContent = title;
+  const messageElement = document.createElement('div');
+  messageElement.className = 'toast-message';
+  messageElement.textContent = message;
+
+  content.append(titleElement, messageElement);
+  toast.append(icon, content);
 
   container.appendChild(toast);
 
@@ -60,40 +68,80 @@ async function request(endpoint, options = {}) {
     headers
   };
 
+  let response;
   try {
-    const response = await fetch(`${API_BASE}${endpoint}`, config);
-    const data = await response.json().catch(() => null);
-
-    if (!response.ok) {
-      if (response.status === 401) {
-        // Token invalid or expired
-        localStorage.removeItem('fitmaster_token');
-        localStorage.removeItem('fitmaster_user');
-
-        const currentPath = window.location.pathname;
-        if (!currentPath.includes('login.html') && !currentPath.includes('register.html') && currentPath !== '/') {
-          window.location.href = 'login.html';
-        }
-      }
-
-      const errorMessage = data?.message || data?.errors?.[0]?.message || 'An unexpected error occurred.';
-      const error = new Error(errorMessage);
-      error.status = response.status;
-      error.data = data;
-      throw error;
-    }
-
-    return data;
+    response = await fetch(`${API_BASE}${endpoint}`, config);
   } catch (error) {
+    error.isNetworkError = true;
     throw error;
   }
+
+  let responseText;
+  try {
+    responseText = await response.text();
+  } catch (error) {
+    error.isNetworkError = true;
+    throw error;
+  }
+
+  let data = null;
+  if (responseText) {
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      if (response.ok) {
+        const error = new Error('The server returned an invalid response.');
+        error.status = response.status;
+        throw error;
+      }
+      data = { message: responseText.slice(0, 300) };
+    }
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      localStorage.removeItem('fitmaster_token');
+      localStorage.removeItem('fitmaster_user');
+      clearCachedAccountData();
+
+      const currentPath = window.location.pathname;
+      if (!currentPath.includes('login.html') && !currentPath.includes('register.html') && currentPath !== '/') {
+        window.location.href = 'login.html';
+      }
+    }
+
+    const errorMessage = data?.message || data?.errors?.[0]?.message || 'An unexpected error occurred.';
+    const error = new Error(errorMessage);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+
+  return data;
+}
+
+function clearCachedAccountData() {
+  const accountDataKeys = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (
+      key === 'fitmaster_profile' ||
+      key?.startsWith('fitmaster_meals_') ||
+      key?.startsWith('fitmaster_water_')
+    ) {
+      accountDataKeys.push(key);
+    }
+  }
+  accountDataKeys.forEach((key) => localStorage.removeItem(key));
 }
 
 const api = {
   get: (endpoint) => request(endpoint, { method: 'GET' }),
   post: (endpoint, body) => request(endpoint, { method: 'POST', body: JSON.stringify(body) }),
   put: (endpoint, body) => request(endpoint, { method: 'PUT', body: JSON.stringify(body) }),
-  delete: (endpoint) => request(endpoint, { method: 'DELETE' })
+  delete: (endpoint) => request(endpoint, { method: 'DELETE' }),
+  isNetworkError: (error) => error?.isNetworkError === true,
+  clearCachedAccountData
 };
 
 // Expose globally for vanilla scripts

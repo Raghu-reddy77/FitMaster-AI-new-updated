@@ -70,7 +70,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
           console.warn('Could not save hydration target to backend:', error);
           if (saveVersion === targetChangeVersion) {
-            showToast('Target Saved Locally', 'The target is updated here but could not be synced to your account.', 'warning');
+            if (api.isNetworkError(error)) {
+              showToast('Target Saved Locally', 'The target is updated here but could not be synced to your account.', 'warning');
+            } else {
+              showToast('Target Not Saved', error.message || 'The target could not be saved to your account.', 'error');
+            }
           }
         }
       });
@@ -121,6 +125,9 @@ async function loadTargetFromProfile() {
     }
   } catch (e) {
     console.warn('Could not fetch water target from backend:', e);
+    if (!api.isNetworkError(e)) {
+      showToast('Hydration Target Unavailable', e.message || 'Could not load your saved hydration target.', 'error');
+    }
   }
 }
 
@@ -170,6 +177,11 @@ async function loadWaterData() {
       }
     }
   } catch (error) {
+    if (!api.isNetworkError(error)) {
+      console.warn('Could not load hydration data from backend:', error);
+      showToast('Hydration Data Unavailable', error.message || 'Could not load hydration records.', 'error');
+      return;
+    }
     console.warn('Could not load hydration data from backend; using the local cache:', error);
     // LocalStorage fallback (offline mode only)
     const consumed = Number(localStorage.getItem(`fitmaster_water_${waterDate}`) || 0);
@@ -295,6 +307,10 @@ async function logWaterAmount(amountMl) {
     });
     showToast('Hydration Logged', `+${amountMl} ml of water recorded!`, 'success');
   } catch (e) {
+    if (!api.isNetworkError(e)) {
+      showToast('Hydration Not Logged', e.message || 'Could not save this water intake.', 'error');
+      return;
+    }
     console.warn('API water log failed, saving locally:', e);
     // Offline fallback
     const current = Number(localStorage.getItem(`fitmaster_water_${waterDate}`) || 0);
@@ -316,6 +332,11 @@ async function deleteWaterEntry(waterId) {
     await api.delete(`/water/${waterId}`);
     showToast('Entry Removed', 'Hydration entry deleted.', 'info');
   } catch (e) {
+    if (!api.isNetworkError(e)) {
+      console.warn('API water delete failed:', e);
+      showToast('Entry Not Removed', e.message || 'Could not delete entry.', 'error');
+      return;
+    }
     // If not a real backend ID (offline mode), remove from localStorage
     let history = JSON.parse(localStorage.getItem(`fitmaster_water_history_${waterDate}`) || '[]');
     const item = history.find((h) => h.water_id == waterId);

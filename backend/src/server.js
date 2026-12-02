@@ -10,10 +10,20 @@ require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
 const app = require('./app');
 const database = require('./config/database');
+const { JWT_SECRET } = require('./config/jwt');
 
 const PORT = Number(process.env.PORT) || 5000;
 
 async function startServer() {
+  if (process.env.NODE_ENV === 'production') {
+    const missingConfig = ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME']
+      .filter((name) => !process.env[name]);
+    if (!JWT_SECRET) missingConfig.unshift('JWT_SECRET (at least 32 random characters)');
+    if (missingConfig.length) {
+      throw new Error(`Missing required production environment variables: ${missingConfig.join(', ')}`);
+    }
+  }
+
   console.log('==============================================');
   console.log('       FitMaster AI – Backend Server');
   console.log('==============================================');
@@ -24,6 +34,7 @@ async function startServer() {
     console.log(`[Database]: Active driver - ${database.activeDriver}`);
   } catch (error) {
     console.error('[Database Error]:', error.message);
+    throw error;
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {

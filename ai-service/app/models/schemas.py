@@ -3,7 +3,7 @@ FitMaster AI – Pydantic Data Schemas for AI Microservice
 Enforces strict type validation and documentation across all FastAPI endpoints.
 """
 
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 class UserProfileInput(BaseModel):
@@ -82,15 +82,15 @@ class RecommendationResponse(BaseModel):
     recommendations: List[RecommendedFoodItem]
 
 class AnalyticsGenerateRequest(BaseModel):
-    chart_type: str = Field(..., description="Type of chart: daily_calories, weekly_trends, monthly_trends, weight_history")
-    user_id: int
+    chart_type: Literal["daily_calories", "weekly_trends", "monthly_trends", "weight_history", "macro_distribution"] = Field(
+        ..., description="Type of chart to generate"
+    )
+    user_id: int = Field(..., gt=0)
     data: Any
 
 class ModelInfoResponse(BaseModel):
     model_name: str
     model_architecture: str
     framework: str
-    training_samples: int
-    validation_accuracy: str
-    f1_score: float
+    metrics: Dict[str, Dict[str, float]]
     status: str

@@ -1,37 +1,88 @@
-const path = require('path');
-const fs = require('fs');
-const { sendSuccess, sendError } = require('../utils/response');
-const { getDailyProgress, getWeeklyProgress, getMonthlyProgress, getWeightHistory } = require('../services/progress.service');
+const {
+  getDailyProgress,
+  getWeeklyProgress,
+  getMonthlyProgress,
+  getWeightHistory
+} = require('../services/progress.service');
+const { AI_SERVICE_URL, AI_SERVICE_TIMEOUT, AI_SERVICE_API_KEY } = require('../config/ai-service');
 
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
-
-/**
- * Proxy or trigger Matplotlib chart generation via Python Microservice
- */
-async function requestChartGeneration(chartType, data) {
-  try {
-    const res = await fetch(`${AI_SERVICE_URL}/analytics/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chart_type: chartType, ...data })
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn(`[Chart Generation]: Python service not reachable for ${chartType}:`, err.message);
+async function requestAIService(endpoint, options = {}) {
+  if (!AI_SERVICE_URL) {
+    const error = new Error('Analytics service is not configured.');
+    error.statusCode = 503;
+    throw error;
   }
-  return null;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), AI_SERVICE_TIMEOUT);
+
+  try {
+    let response;
+    try {
+      response = await fetch(`${AI_SERVICE_URL}${endpoint}`, {
+        ...options,
+        headers: {
+          ...options.headers,
+          ...(AI_SERVICE_API_KEY ? { 'X-Internal-Api-Key': AI_SERVICE_API_KEY } : {})
+        },
+        signal: controller.signal
+      });
+    } catch (cause) {
+      const error = new Error(cause?.name === 'AbortError'
+        ? 'Analytics service request timed out.'
+        : 'Analytics service is unavailable.');
+      error.statusCode = cause?.name === 'AbortError' ? 504 : 502;
+      throw error;
+    }
+
+    if (!response.ok) {
+      const error = new Error(`Analytics service returned HTTP ${response.status}.`);
+      error.statusCode = 502;
+      throw error;
+    }
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      const error = new Error('Analytics service returned an invalid response.');
+      error.statusCode = 502;
+      throw error;
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      const error = new Error('Analytics service returned an invalid response.');
+      error.statusCode = 502;
+      throw error;
+    }
+    return data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function requestChartGeneration(chartType, userId, data) {
+  const result = await requestAIService('/analytics/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chart_type: chartType, user_id: userId, data })
+  });
+  if (result.status !== 'success' || typeof result.chart_url !== 'string') {
+    const error = new Error('Analytics service returned an incomplete chart response.');
+    error.statusCode = 502;
+    throw error;
+  }
+  return result;
 }
 
 async function getDailyChart(req, res, next) {
   try {
     const userId = req.user.userId;
     const progress = await getDailyProgress(userId);
-    const chartInfo = await requestChartGeneration('daily_calories', { user_id: userId, data: progress });
-    return sendSuccess(res, 200, 'Daily chart metadata.', {
-      chart_url: chartInfo ? chartInfo.chart_url : `/api/analytics/static/daily_calories_${userId}.png`,
-      progress
+    const chartInfo = await requestChartGeneration('daily_calories', userId, progress);
+    return res.json({
+      success: true,
+      message: 'Daily chart metadata.',
+      data: { chart_url: chartInfo.chart_url, progress }
     });
   } catch (error) {
     next(error);
@@ -42,13 +93,15 @@ async function getWeeklyChart(req, res, next) {
   try {
     const userId = req.user.userId;
     const weeklyData = await getWeeklyProgress(userId);
-    const chartInfo = await requestChartGeneration('weekly_trends', {
-      user_id: userId,
-      data: weeklyData.filter((record) => record.has_meals)
-    });
-    return sendSuccess(res, 200, 'Weekly trends chart metadata.', {
-      chart_url: chartInfo ? chartInfo.chart_url : null,
-      weeklyData
+    const chartInfo = await requestChartGeneration(
+      'weekly_trends',
+      userId,
+      weeklyData.filter((record) => record.has_meals)
+    );
+    return res.json({
+      success: true,
+      message: 'Weekly trends chart metadata.',
+      data: { chart_url: chartInfo.chart_url, weeklyData }
     });
   } catch (error) {
     next(error);
@@ -59,10 +112,11 @@ async function getMonthlyChart(req, res, next) {
   try {
     const userId = req.user.userId;
     const monthlyData = await getMonthlyProgress(userId);
-    const chartInfo = await requestChartGeneration('monthly_trends', { user_id: userId, data: monthlyData });
-    return sendSuccess(res, 200, 'Monthly trends chart metadata.', {
-      chart_url: chartInfo ? chartInfo.chart_url : `/api/analytics/static/monthly_trends_${userId}.png`,
-      monthlyData
+    const chartInfo = await requestChartGeneration('monthly_trends', userId, monthlyData);
+    return res.json({
+      success: true,
+      message: 'Monthly trends chart metadata.',
+      data: { chart_url: chartInfo.chart_url, monthlyData }
     });
   } catch (error) {
     next(error);
@@ -73,10 +127,11 @@ async function getWeightChart(req, res, next) {
   try {
     const userId = req.user.userId;
     const weightData = await getWeightHistory(userId);
-    const chartInfo = await requestChartGeneration('weight_history', { user_id: userId, data: weightData });
-    return sendSuccess(res, 200, 'Weight chart metadata.', {
-      chart_url: chartInfo ? chartInfo.chart_url : null,
-      weightData
+    const chartInfo = await requestChartGeneration('weight_history', userId, weightData);
+    return res.json({
+      success: true,
+      message: 'Weight chart metadata.',
+      data: { chart_url: chartInfo.chart_url, weightData }
     });
   } catch (error) {
     next(error);
@@ -86,12 +141,29 @@ async function getWeightChart(req, res, next) {
 async function getAllNutritionCharts(req, res, next) {
   try {
     const userId = req.user.userId;
-    return sendSuccess(res, 200, 'Available Matplotlib charts for user.', {
-      daily_chart: `/api/analytics/static/daily_calories_${userId}.png`,
-      weekly_chart: `/api/analytics/static/weekly_trends_${userId}.png`,
-      monthly_chart: `/api/analytics/static/monthly_trends_${userId}.png`,
-      weight_chart: `/api/analytics/static/weight_history_${userId}.png`,
-      macro_chart: `/api/analytics/static/macro_distribution_${userId}.png`
+    const [daily, weekly, monthly, weight] = await Promise.all([
+      getDailyProgress(userId),
+      getWeeklyProgress(userId),
+      getMonthlyProgress(userId),
+      getWeightHistory(userId)
+    ]);
+    const charts = await Promise.all([
+      requestChartGeneration('daily_calories', userId, daily),
+      requestChartGeneration('weekly_trends', userId, weekly.filter((record) => record.has_meals)),
+      requestChartGeneration('monthly_trends', userId, monthly),
+      requestChartGeneration('weight_history', userId, weight),
+      requestChartGeneration('macro_distribution', userId, daily)
+    ]);
+    return res.json({
+      success: true,
+      message: 'Nutrition charts generated.',
+      data: {
+        daily_chart: charts[0].chart_url,
+        weekly_chart: charts[1].chart_url,
+        monthly_chart: charts[2].chart_url,
+        weight_chart: charts[3].chart_url,
+        macro_chart: charts[4].chart_url
+      }
     });
   } catch (error) {
     next(error);
@@ -100,27 +172,16 @@ async function getAllNutritionCharts(req, res, next) {
 
 async function getModelPerformance(req, res, next) {
   try {
-    // Request ML model evaluation metrics and convergence curves from Python microservice
-    let evaluationData = null;
-    try {
-      const resp = await fetch(`${AI_SERVICE_URL}/analytics/model-evaluation`);
-      if (resp.ok) {
-        evaluationData = await resp.json();
-      }
-    } catch (e) {
-      // Fallback metadata
+    const evaluationData = await requestAIService('/analytics/model-evaluation');
+    if (evaluationData.status !== 'success' || !evaluationData.charts) {
+      const error = new Error('Analytics service returned incomplete model performance data.');
+      error.statusCode = 502;
+      throw error;
     }
-
-    return sendSuccess(res, 200, 'Machine Learning model performance and charts.', evaluationData || {
-      model_name: 'NutriFit Random Forest & Deep MLP Classifier',
-      training_samples: 2400,
-      test_accuracy: '88.4%',
-      f1_score: 0.87,
-      charts: {
-        training_loss: '/api/analytics/static/model_loss_curve.png',
-        accuracy_curve: '/api/analytics/static/model_accuracy_curve.png',
-        confusion_matrix: '/api/analytics/static/model_confusion_matrix.png'
-      }
+    return res.json({
+      success: true,
+      message: 'Machine Learning model performance and charts.',
+      data: evaluationData
     });
   } catch (error) {
     next(error);

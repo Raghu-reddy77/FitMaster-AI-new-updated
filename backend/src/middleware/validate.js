@@ -15,8 +15,7 @@ function validate(req, res, next) {
       'Validation failed. Please verify the provided request data.',
       errors.array().map((err) => ({
         field: err.path || err.param,
-        message: err.msg,
-        value: err.value
+        message: err.msg
       }))
     );
   }

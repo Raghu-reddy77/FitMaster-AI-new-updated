@@ -17,7 +17,10 @@ function getCurrentUser() {
 }
 
 function logout() {
-  api.post('/auth/logout', {}).catch(() => {});
+  api.post('/auth/logout', {}).catch((error) => {
+    console.warn('Could not notify the server about logout:', error);
+  });
+  api.clearCachedAccountData();
   localStorage.removeItem('fitmaster_token');
   localStorage.removeItem('fitmaster_user');
   window.location.href = 'login.html';

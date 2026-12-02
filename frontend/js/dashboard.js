@@ -81,6 +81,9 @@ async function loadDashboardData() {
       }
     } catch (e) {
       console.warn('Could not load profile from backend:', e);
+      if (!api.isNetworkError(e)) {
+        showToast('Profile Could Not Sync', e.message || 'Could not load saved profile targets.', 'error');
+      }
     }
 
     // Try backend API for daily progress (backend computes totals from DB)
@@ -88,8 +91,11 @@ async function loadDashboardData() {
     try {
       const progressRes = await api.get(`/progress/daily?date=${selectedDate}`);
       dailyData = progressRes?.data;
-    } catch {
-      // Fallback from localStorage (offline mode)
+    } catch (error) {
+      if (!api.isNetworkError(error)) {
+        showToast('Progress Unavailable', error.message || 'Could not load daily progress.', 'error');
+        return;
+      }
       dailyData = getLocalDailyData(selectedDate, targetCalories, targetWater, targetMacros);
     }
 
@@ -220,7 +226,11 @@ async function loadMealsForDate(date) {
   try {
     const res = await api.get(`/meals?date=${date}`);
     meals = res?.data?.meals || [];
-  } catch {
+  } catch (error) {
+    if (!api.isNetworkError(error)) {
+      showToast('Meals Unavailable', error.message || 'Could not load meals for this date.', 'error');
+      return;
+    }
     meals = JSON.parse(localStorage.getItem(`fitmaster_meals_${date}`) || '[]');
   }
 
@@ -289,7 +299,11 @@ async function quickLogWater(amountMl) {
       date: selectedDate
     });
     showToast('Hydration Logged', `+${amountMl} ml recorded!`, 'success');
-  } catch {
+  } catch (error) {
+    if (!api.isNetworkError(error)) {
+      showToast('Hydration Not Logged', error.message || 'Could not save this water intake.', 'error');
+      return;
+    }
     // Offline / local fallback
     const current = Number(localStorage.getItem(`fitmaster_water_${selectedDate}`) || 0);
     const updated = current + amountMl;
@@ -304,7 +318,7 @@ async function quickLogWater(amountMl) {
     });
     localStorage.setItem(`fitmaster_water_history_${selectedDate}`, JSON.stringify(history));
 
-    showToast('Hydration Logged', `+${amountMl} ml recorded locally!`, 'success');
+    showToast('Hydration Logged (Offline)', `+${amountMl} ml saved locally, not synced to your account.`, 'info');
   }
 
   loadDashboardData();

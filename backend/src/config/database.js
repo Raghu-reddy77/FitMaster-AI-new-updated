@@ -512,9 +512,10 @@ async function getConnection() {
  */
 async function testConnection() {
   const mysql = require('mysql2/promise');
+  let testPool;
 
   try {
-    const testPool = mysql.createPool(dbConfig);
+    testPool = mysql.createPool(dbConfig);
     const conn = await testPool.getConnection();
     const [rows] = await conn.query('SELECT 1 + 1 AS test, DATABASE() AS current_db, VERSION() AS mysql_version');
     conn.release();
@@ -528,18 +529,18 @@ async function testConnection() {
     console.log(`  Host / Port    : ${dbConfig.host}:${dbConfig.port}`);
     return true;
   } catch (error) {
-    console.error('[MySQL Detailed Error]:', {
-  code: error.code,
-  message: error.message,
-  sqlState: error.sqlState,
-  errno: error.errno
-});
-    // Graceful fallback to SQLite
+    if (testPool) {
+      await testPool.end().catch(() => {});
+    }
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(`MySQL connection failed; SQLite fallback is disabled in production (${error.code || 'connection error'}).`);
+    }
+
+    console.warn(`[MySQL Connection]: ${error.code || error.message}; using SQLite for non-production development.`);
     activeDriver = 'sqlite';
     initSqlite();
 
-    console.log('[Database Connection]: Active Driver -> SQLite 3 (Automatic Embedded Fallback)');
-    console.log(`  Reason         : MySQL connection bypassed or credentials not matching (${error.code || error.message})`);
+    console.log('[Database Connection]: Active Driver -> SQLite 3 (non-production fallback)');
     console.log(`  Database File  : ${SQLITE_FILE}`);
     console.log(`  Schema Status  : All 11 tables verified & seeded with 95 USDA/Indian foods.`);
     return true;

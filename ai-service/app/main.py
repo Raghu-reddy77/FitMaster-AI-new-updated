@@ -5,6 +5,14 @@ recommendations ranking, and server-side Matplotlib chart generation.
 """
 
 import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(PROJECT_ROOT / '.env')
+load_dotenv(PROJECT_ROOT / 'ai-service' / '.env')
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .routes import predict, analytics

@@ -195,8 +195,10 @@ async function loadUserGoalsFromStorage(date) {
       if (!date || date === getLocalDateStr()) cache.goals = userGoals;
       localStorage.setItem('fitmaster_profile', JSON.stringify(cache));
     }
-  } catch {
-    // Keep the last cached goals for offline use.
+  } catch (error) {
+    if (!api.isNetworkError(error)) {
+      showToast('Nutrition Goals Unavailable', error.message || 'Could not load your saved nutrition goals.', 'error');
+    }
   }
 }
 
@@ -436,8 +438,13 @@ async function confirmAddFood() {
     }
     showToast('Food Added', `Added ${grams}g ${selectedFood.food_name} to ${activeMealType}!`, 'success');
   } catch (e) {
-    // Offline fallback
     console.warn('API meal save failed, using local fallback:', e);
+    if (!api.isNetworkError(e)) {
+      showToast('Food Not Added', e.message || 'Could not save this meal.', 'error');
+      confirmBtn.disabled = false;
+      confirmBtn.innerHTML = 'Add to Meal';
+      return;
+    }
     const mult = grams / 100;
     const foodItem = {
       food_id:        selectedFood.food_id || null,
@@ -640,7 +647,10 @@ async function loadMyFoods() {
     container.innerHTML = '';
     myCustomFoods.forEach(food => renderMyFoodItem(container, food));
   } catch (err) {
-    container.innerHTML = `<div style="text-align:center;padding:20px;color:#f87171;">Could not load custom foods.</div>`;
+    container.textContent = err.message || 'Could not load custom foods.';
+    container.style.color = '#f87171';
+    container.style.textAlign = 'center';
+    container.style.padding = '20px';
   }
 }
 
@@ -690,7 +700,7 @@ function renderMyFoodItem(container, food) {
       const cEl = document.getElementById('my-foods-count');
       if (cEl) cEl.textContent = `${myCustomFoods.length} custom food${myCustomFoods.length !== 1 ? 's' : ''}`;
     } catch (err) {
-      showToast('Error', 'Could not delete.', 'error');
+      showToast('Error', err.message || 'Could not delete custom food.', 'error');
     }
   });
 
@@ -710,6 +720,11 @@ async function loadDailyTrackerData() {
       return;
     }
   } catch (err) {
+    if (!api.isNetworkError(err)) {
+      console.warn('API meals fetch failed:', err);
+      showToast('Meals Unavailable', err.message || 'Could not load meals for this date.', 'error');
+      return;
+    }
     console.warn('API meals fetch failed, using local cache:', err);
   }
 

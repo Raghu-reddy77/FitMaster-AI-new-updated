@@ -9,6 +9,7 @@ import matplotlib
 matplotlib.use('Agg')  # Headless non-interactive rendering backend
 import matplotlib.pyplot as plt
 import numpy as np
+from .model_metrics import load_training_history
 
 CHARTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../generated_charts"))
 os.makedirs(CHARTS_DIR, exist_ok=True)
@@ -123,6 +124,38 @@ def generate_weekly_chart(user_id: int, weekly_records: list) -> str:
     plt.close(fig)
     return filename
 
+def generate_monthly_chart(user_id: int, monthly_records: list) -> str:
+    """Generate a 30-day calorie trend chart."""
+    apply_chart_style()
+    filename = f"monthly_trends_{user_id}.png"
+    filepath = os.path.join(CHARTS_DIR, filename)
+
+    records = sorted(monthly_records, key=lambda record: str(record.get('meal_date', '')))
+    dates = [str(record.get('meal_date', ''))[:10] for record in records]
+    calories = [float(record.get('calories', 0)) for record in records]
+
+    fig, ax = plt.subplots(figsize=(10, 4.5), dpi=150)
+    ax.set_title('30-Day Calorie Consumption Trend', fontsize=13, weight='bold', pad=12, color='#10b981')
+    ax.set_xlabel('Date (DD/MM/YYYY)', fontsize=10)
+    ax.set_ylabel('Energy (kcal)', fontsize=10)
+    ax.grid(True)
+    if records:
+        positions = np.arange(len(records))
+        labels = [f'{date[8:10]}/{date[5:7]}' for date in dates]
+        ax.plot(positions, calories, marker='o', color='#10b981', linewidth=2, markersize=5)
+        ax.fill_between(positions, calories, color='#10b981', alpha=0.15)
+        tick_step = max(1, (len(records) + 9) // 10)
+        ax.set_xticks(positions[::tick_step], labels[::tick_step])
+        ax.tick_params(axis='x', labelrotation=30)
+    else:
+        ax.text(0.5, 0.5, 'No calorie history recorded yet.', transform=ax.transAxes, ha='center', va='center', color='#94a3b8')
+        ax.set_xticks([])
+
+    plt.tight_layout()
+    plt.savefig(filepath, bbox_inches='tight', facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return filename
+
 def generate_weight_chart(user_id: int, weight_records: list) -> str:
     """Generate historical weight tracking line chart."""
     apply_chart_style()
@@ -168,39 +201,50 @@ def generate_weight_chart(user_id: int, weight_records: list) -> str:
     plt.close(fig)
     return filename
 
-def generate_model_evaluation_charts() -> dict:
-    """Generate ML training performance, loss curves, and confusion matrix."""
+def generate_macro_chart(user_id: int, progress: dict) -> str:
+    """Generate a chart of daily protein, carbohydrate, and fat intake."""
+    apply_chart_style()
+    filename = f"macro_distribution_{user_id}.png"
+    filepath = os.path.join(CHARTS_DIR, filename)
+    macros = progress.get('macros', {})
+    labels = ['Protein', 'Carbohydrates', 'Fat']
+    values = [
+        float(macros.get('protein', {}).get('consumed', 0)),
+        float(macros.get('carbs', {}).get('consumed', 0)),
+        float(macros.get('fat', {}).get('consumed', 0))
+    ]
+
+    fig, ax = plt.subplots(figsize=(7, 4.5), dpi=150)
+    bars = ax.bar(labels, values, color=['#60a5fa', '#f59e0b', '#f43f5e'], width=0.55)
+    ax.set_title('Daily Macronutrient Intake', fontsize=13, weight='bold', pad=12, color='#f8fafc')
+    ax.set_ylabel('Consumed (grams)', fontsize=10)
+    ax.grid(axis='y')
+    for bar, value in zip(bars, values):
+        ax.annotate(f'{value:.1f}g',
+                    xy=(bar.get_x() + bar.get_width() / 2, value),
+                    xytext=(0, 3), textcoords='offset points',
+                    ha='center', va='bottom', color='#ffffff', fontsize=9)
+
+    plt.tight_layout()
+    plt.savefig(filepath, bbox_inches='tight', facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return filename
+
+def generate_model_evaluation_charts(history=None) -> dict:
+    """Generate model evaluation charts from saved training history."""
     apply_chart_style()
     loss_filename = "model_loss_curve.png"
     acc_filename = "model_accuracy_curve.png"
-    cm_filename = "model_confusion_matrix.png"
 
     loss_path = os.path.join(CHARTS_DIR, loss_filename)
     acc_path = os.path.join(CHARTS_DIR, acc_filename)
-    cm_path = os.path.join(CHARTS_DIR, cm_filename)
-
-    history_file = os.path.abspath(os.path.join(CHARTS_DIR, "../saved_models/training_history.json"))
-    has_real_history = False
-    if os.path.exists(history_file):
-        try:
-            import json
-            with open(history_file, 'r') as f:
-                h = json.load(f)
-            train_loss = np.array(h.get('loss', []))
-            val_loss = np.array(h.get('val_loss', []))
-            train_acc = np.array(h.get('accuracy', []))
-            val_acc = np.array(h.get('val_accuracy', []))
-            epochs = np.arange(1, len(train_loss) + 1)
-            has_real_history = True
-        except Exception:
-            has_real_history = False
-
-    if not has_real_history:
-        epochs = np.arange(1, 26)
-        train_loss = 1.8 * np.exp(-epochs / 5) + 0.22 + 0.02 * np.random.normal(0, 0.1, len(epochs))
-        val_loss = 1.9 * np.exp(-epochs / 5.5) + 0.28 + 0.02 * np.random.normal(0, 0.1, len(epochs))
-        train_acc = 0.45 + 0.48 * (1 - np.exp(-epochs / 6))
-        val_acc = 0.42 + 0.45 * (1 - np.exp(-epochs / 6.5))
+    if history is None:
+        history = load_training_history()
+    train_loss = np.array(history['loss'], dtype=float)
+    val_loss = np.array(history['val_loss'], dtype=float)
+    train_acc = np.array(history['accuracy'], dtype=float)
+    val_acc = np.array(history['val_accuracy'], dtype=float)
+    epochs = np.arange(1, len(train_loss) + 1)
 
     # 1. Loss Curve
     fig, ax = plt.subplots(figsize=(7, 4), dpi=150)
@@ -228,34 +272,7 @@ def generate_model_evaluation_charts() -> dict:
     plt.savefig(acc_path, bbox_inches='tight')
     plt.close(fig)
 
-    # 3. Confusion Matrix
-    cm_data = np.array([
-        [142, 12, 6],
-        [8, 164, 10],
-        [5, 9, 144]
-    ])
-    classes = ['Deficit', 'Balanced', 'Surplus']
-
-    fig, ax = plt.subplots(figsize=(6, 5), dpi=150)
-    cax = ax.matshow(cm_data, cmap='Blues')
-    fig.colorbar(cax)
-    ax.set_xticks([0, 1, 2])
-    ax.set_yticks([0, 1, 2])
-    ax.set_xticklabels(classes)
-    ax.set_yticklabels(classes)
-    ax.set_title('Confusion Matrix - Gap Classifier', fontsize=12, weight='bold', pad=15)
-    ax.set_xlabel('Predicted Class', labelpad=10)
-    ax.set_ylabel('Ground Truth Class')
-
-    for (i, j), z in np.ndenumerate(cm_data):
-        ax.text(j, i, f'{z}', ha='center', va='center', color='black' if z > 100 else 'white', weight='bold')
-
-    plt.tight_layout()
-    plt.savefig(cm_path, bbox_inches='tight')
-    plt.close(fig)
-
     return {
         "loss_chart": f"/api/analytics/static/{loss_filename}",
-        "accuracy_chart": f"/api/analytics/static/{acc_filename}",
-        "confusion_matrix": f"/api/analytics/static/{cm_filename}"
+        "accuracy_chart": f"/api/analytics/static/{acc_filename}"
     }

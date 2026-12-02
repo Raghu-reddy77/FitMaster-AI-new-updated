@@ -2,7 +2,7 @@
 FitMaster AI – Prediction and Recommendation API Endpoints
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from ..models.schemas import (
     NutritionGapRequest,
     NutritionGapResponse,
@@ -12,8 +12,13 @@ from ..models.schemas import (
 )
 from ..services.nutrition_gap_service import classify_nutrition_gap
 from ..services.recommendation_service import generate_food_recommendations
+from ..security import require_internal_api_key
+from ..analytics.model_metrics import load_training_history
 
-router = APIRouter(tags=["AI Predictions & Recommendations"])
+router = APIRouter(
+    tags=["AI Predictions & Recommendations"],
+    dependencies=[Depends(require_internal_api_key)]
+)
 
 @router.post("/predict/nutrition-gap", response_model=NutritionGapResponse)
 async def predict_nutrition_gap(payload: NutritionGapRequest):
@@ -52,12 +57,18 @@ async def get_model_info():
     """
     Retrieve architecture, hyperparameters, and evaluation metrics for active ML models.
     """
+    try:
+        history = load_training_history()
+    except (FileNotFoundError, ValueError) as error:
+        raise HTTPException(status_code=503, detail="Model evaluation history is unavailable or invalid.") from error
+
     return ModelInfoResponse(
-        model_name="NutriFit Ensemble Random Forest & Deep MLP Classifier",
-        model_architecture="RandomForestClassifier(n_estimators=100) + Keras Dense(128, 64, Softmax)",
-        framework="Scikit-Learn 1.8 & TensorFlow 2.20",
-        training_samples=2400,
-        validation_accuracy="88.4%",
-        f1_score=0.87,
+        model_name="NutriFit Random Forest and Deep Neural Network",
+        model_architecture="RandomForestClassifier and Keras Dense neural network",
+        framework="Scikit-Learn and TensorFlow",
+        metrics={
+            "random_forest": history["rf_metrics"],
+            "deep_neural_network": history["dnn_metrics"]
+        },
         status="active"
     )

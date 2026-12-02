@@ -5,8 +5,7 @@
 
 const jwt = require('jsonwebtoken');
 const { sendError } = require('../utils/response');
-
-const JWT_SECRET = process.env.JWT_SECRET || 'fitmaster_super_secret_jwt_key_2026_academic_project';
+const { JWT_SECRET } = require('../config/jwt');
 
 function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];
@@ -22,6 +21,9 @@ function authenticateToken(req, res, next) {
   const token = parts[1];
 
   try {
+    if (!JWT_SECRET) {
+      return sendError(res, 500, 'Authentication is not configured on this server.');
+    }
     const decoded = jwt.verify(token, JWT_SECRET);
     req.user = decoded;
     next();

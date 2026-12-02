@@ -76,4 +76,50 @@ async function saveCurrentGoals(connection, userId, targets) {
   );
 }
 
-module.exports = { saveCurrentGoals, localDateString };
+async function saveWaterTarget(connection, userId, targetWater) {
+  const [existingGoals] = await connection.query(
+    `SELECT goal_id, daily_calories, protein_g, carbs_g, fat_g, water_ml, bmi, bmr, tdee, calculated_at
+     FROM nutrition_goals WHERE user_id = ?`,
+    [userId]
+  );
+
+  if (!existingGoals.length) {
+    const error = new Error('Save your profile before setting a hydration target.');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const previous = existingGoals[0];
+  const effectiveFrom = dateFromTimestamp(previous.calculated_at);
+
+  if (effectiveFrom < localDateString()) {
+    await connection.query(
+      'DELETE FROM nutrition_goals_history WHERE user_id = ? AND effective_from = ?',
+      [userId, effectiveFrom]
+    );
+    await connection.query(
+      `INSERT INTO nutrition_goals_history
+       (user_id, daily_calories, protein_g, carbs_g, fat_g, water_ml, bmi, bmr, tdee, effective_from)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        userId,
+        previous.daily_calories,
+        previous.protein_g,
+        previous.carbs_g,
+        previous.fat_g,
+        previous.water_ml,
+        previous.bmi,
+        previous.bmr,
+        previous.tdee,
+        effectiveFrom
+      ]
+    );
+  }
+
+  await connection.query(
+    'UPDATE nutrition_goals SET water_ml = ?, calculated_at = CURRENT_TIMESTAMP WHERE user_id = ?',
+    [targetWater, userId]
+  );
+}
+
+module.exports = { saveCurrentGoals, saveWaterTarget, localDateString };

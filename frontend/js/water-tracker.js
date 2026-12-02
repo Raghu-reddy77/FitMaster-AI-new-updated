@@ -12,6 +12,10 @@ function getLocalDateStr(d) {
 
 let waterDate = getLocalDateStr();
 let targetWaterMl = 2500;
+let currentWaterData = null;
+let targetChangedLocally = false;
+let targetChangeVersion = 0;
+let targetSaveQueue = Promise.resolve();
 
 document.addEventListener('DOMContentLoaded', async () => {
   // Load water target from backend first; localStorage as quick cache
@@ -47,9 +51,30 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     goalSlider.addEventListener('input', (e) => {
       targetWaterMl = parseInt(e.target.value, 10);
-      if (goalValDisplay) goalValDisplay.textContent = `${targetWaterMl} ml`;
+      targetChangedLocally = true;
+      targetChangeVersion += 1;
       saveTargetToStorage(targetWaterMl);
-      loadWaterData();
+      renderWaterUI(currentWaterData || { consumed_ml: 0, logs: [], date: waterDate });
+    });
+
+    goalSlider.addEventListener('change', async () => {
+      const selectedTarget = targetWaterMl;
+      const saveVersion = targetChangeVersion;
+      targetSaveQueue = targetSaveQueue.then(async () => {
+        try {
+          await api.put('/water/goal', { target_ml: selectedTarget });
+          if (saveVersion === targetChangeVersion) {
+            saveTargetToStorage(selectedTarget);
+            showToast('Hydration Target Saved', `Daily goal updated to ${selectedTarget} ml.`, 'success');
+          }
+        } catch (error) {
+          console.warn('Could not save hydration target to backend:', error);
+          if (saveVersion === targetChangeVersion) {
+            showToast('Target Saved Locally', 'The target is updated here but could not be synced to your account.', 'warning');
+          }
+        }
+      });
+      await targetSaveQueue;
     });
   }
 
@@ -76,14 +101,18 @@ async function loadTargetFromProfile() {
   if (savedProfile) {
     try {
       const p = JSON.parse(savedProfile);
-      if (p.goals?.water_ml) targetWaterMl = p.goals.water_ml;
-    } catch (e) {}
+      const cachedTarget = Number(p.goals?.water_ml);
+      if (Number.isFinite(cachedTarget) && cachedTarget > 0) targetWaterMl = cachedTarget;
+    } catch (error) {
+      console.warn('Could not read cached hydration target:', error);
+    }
   }
   // Authoritative source: backend
   try {
     const res = await api.get('/users/profile');
-    if (res?.data?.goal?.water_ml) {
-      targetWaterMl = res.data.goal.water_ml;
+    const savedTarget = Number(res?.data?.goal?.water_ml);
+    if (Number.isFinite(savedTarget) && savedTarget > 0) {
+      targetWaterMl = savedTarget;
       // Update cache
       const cache = JSON.parse(localStorage.getItem('fitmaster_profile') || '{}');
       if (!cache.goals) cache.goals = {};
@@ -97,7 +126,11 @@ async function loadTargetFromProfile() {
 
 function saveTargetToStorage(val) {
   let p = {};
-  try { p = JSON.parse(localStorage.getItem('fitmaster_profile') || '{}'); } catch {}
+  try {
+    p = JSON.parse(localStorage.getItem('fitmaster_profile') || '{}');
+  } catch (error) {
+    console.warn('Could not read cached profile before saving hydration target:', error);
+  }
   if (!p.goals) p.goals = {};
   p.goals.water_ml = val;
   localStorage.setItem('fitmaster_profile', JSON.stringify(p));
@@ -122,19 +155,31 @@ function changeWaterDate(daysOffset) {
  */
 async function loadWaterData() {
   let waterData = null;
+  const targetVersion = targetChangeVersion;
 
   try {
     const res = await api.get(`/water?date=${waterDate}`);
     if (res?.data) {
       waterData = res.data;
-      // Backend returns the authoritative target from nutrition_goals
-      if (waterData.target_ml) targetWaterMl = waterData.target_ml;
+      // The profile/goal API owns the target; use this as a fallback only if
+      // the profile request failed and the user has not changed the slider.
+      const serverTarget = Number(waterData.target_ml);
+      if (!targetChangedLocally && targetVersion === targetChangeVersion && Number.isFinite(serverTarget) && serverTarget > 0) {
+        targetWaterMl = serverTarget;
+        saveTargetToStorage(targetWaterMl);
+      }
     }
-  } catch {
+  } catch (error) {
+    console.warn('Could not load hydration data from backend; using the local cache:', error);
     // LocalStorage fallback (offline mode only)
     const consumed = Number(localStorage.getItem(`fitmaster_water_${waterDate}`) || 0);
-    const logs = JSON.parse(localStorage.getItem(`fitmaster_water_history_${waterDate}`) || '[]');
-    const percentage = targetWaterMl > 0 ? Math.round((consumed / targetWaterMl) * 100) : 0;
+    let logs = [];
+    try {
+      logs = JSON.parse(localStorage.getItem(`fitmaster_water_history_${waterDate}`) || '[]');
+    } catch (error) {
+      console.warn('Could not read cached hydration history:', error);
+    }
+    const percentage = targetWaterMl > 0 ? Math.min(100, (consumed / targetWaterMl) * 100) : 0;
     const remaining = Math.max(0, targetWaterMl - consumed);
 
     waterData = {
@@ -148,6 +193,7 @@ async function loadWaterData() {
   }
 
   if (waterData) {
+    currentWaterData = waterData;
     renderWaterUI(waterData);
   }
 }
@@ -156,13 +202,21 @@ async function loadWaterData() {
  * Render circular gauge, stats, and ledger
  */
 function renderWaterUI(data) {
-  const { target_ml = targetWaterMl, consumed_ml = 0, remaining_ml = 0, percentage = 0, logs = [], date = waterDate } = data;
-
-  const boundedPercent = Math.min(100, Math.round(percentage));
+  const consumedMl = Number(data.consumed_ml) || 0;
+  const targetMl = targetWaterMl;
+  const remainingMl = Math.max(0, targetMl - consumedMl);
+  const percentage = targetMl > 0 ? Math.min(100, (consumedMl / targetMl) * 100) : 0;
+  const displayedPercentage = Number(percentage.toFixed(3));
+  const logs = Array.isArray(data.logs) ? data.logs : [];
+  const date = data.date || waterDate;
 
   // Update Badge & Header
   const goalBadge = document.getElementById('water-goal-badge');
-  if (goalBadge) goalBadge.textContent = `Daily Goal: ${Math.round(target_ml)} ml ⚙️`;
+  if (goalBadge) goalBadge.textContent = `Daily Goal: ${Math.round(targetMl)} ml ⚙️`;
+  const slider = document.getElementById('water-goal-slider');
+  if (slider) slider.value = targetMl;
+  const sliderValue = document.getElementById('water-target-slider-val');
+  if (sliderValue) sliderValue.textContent = `${targetMl} ml`;
 
   const milestoneBadge = document.getElementById('water-milestone-badge');
   if (milestoneBadge) {
@@ -182,20 +236,20 @@ function renderWaterUI(data) {
 
   // Update Gauge
   const fillLevel = document.getElementById('water-fill-level');
-  if (fillLevel) fillLevel.style.height = `${boundedPercent}%`;
+  if (fillLevel) fillLevel.style.height = `${percentage}%`;
 
   const percentVal = document.getElementById('water-percent-val');
-  if (percentVal) percentVal.textContent = `${percentage}%`;
+  if (percentVal) percentVal.textContent = `${displayedPercentage}%`;
 
   const consumedLabel = document.getElementById('water-consumed-label');
-  if (consumedLabel) consumedLabel.textContent = `${consumed_ml} / ${Math.round(target_ml)} ml`;
+  if (consumedLabel) consumedLabel.textContent = `${consumedMl} / ${Math.round(targetMl)} ml`;
 
   // Update Stats Box
   const consumedNum = document.getElementById('water-consumed-num');
-  if (consumedNum) consumedNum.textContent = `${consumed_ml} ml`;
+  if (consumedNum) consumedNum.textContent = `${consumedMl} ml`;
 
   const remainingNum = document.getElementById('water-remaining-num');
-  if (remainingNum) remainingNum.textContent = `${remaining_ml} ml`;
+  if (remainingNum) remainingNum.textContent = `${remainingMl} ml`;
 
   // Render History Ledger
   const container = document.getElementById('water-history-container');

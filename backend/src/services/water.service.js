@@ -4,6 +4,7 @@
  */
 
 const db = require('../config/database');
+const { saveWaterTarget } = require('./goal-history.service');
 
 /**
  * Get hydration status for a given date
@@ -18,7 +19,7 @@ async function getWaterByDate(userId, date) {
     'SELECT water_ml FROM nutrition_goals WHERE user_id = ?',
     [userId]
   );
-  const targetWater = goals[0]?.water_ml ? parseFloat(goals[0].water_ml) : 2500;
+  const targetWater = goals[0]?.water_ml ? Number(goals[0].water_ml) : 2500;
 
   // Retrieve logs for this date
   const logs = await db.query(
@@ -31,7 +32,7 @@ async function getWaterByDate(userId, date) {
 
   const totalConsumed = logs.reduce((acc, curr) => acc + parseInt(curr.amount_ml, 10), 0);
   const remaining = Math.max(0, targetWater - totalConsumed);
-  const percentage = targetWater > 0 ? Math.min(100, Math.round((totalConsumed / targetWater) * 100)) : 0;
+  const percentage = targetWater > 0 ? Math.min(100, (totalConsumed / targetWater) * 100) : 0;
 
   return {
     date: targetDate,
@@ -41,6 +42,29 @@ async function getWaterByDate(userId, date) {
     percentage,
     logs
   };
+}
+
+async function updateWaterTarget(userId, targetWater) {
+  const target = Number(targetWater);
+  if (!Number.isInteger(target) || target < 1500 || target > 4500) {
+    const error = new Error('Hydration target must be an integer between 1500 and 4500 ml.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    await saveWaterTarget(connection, userId, target);
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  return { target_ml: target };
 }
 
 /**
@@ -82,6 +106,7 @@ async function deleteWaterIntake(userId, waterId) {
 
 module.exports = {
   getWaterByDate,
+  updateWaterTarget,
   addWaterIntake,
   deleteWaterIntake
 };

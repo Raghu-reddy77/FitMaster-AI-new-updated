@@ -133,7 +133,7 @@ function getLocalDailyData(date, targetCal, targetWater, targetMacros) {
       consumed: localWater,
       target: targetWater,
       remaining: Math.max(0, targetWater - localWater),
-      percentage: Math.min(100, Math.round((localWater / targetWater) * 100))
+      percentage: targetWater > 0 ? Math.min(100, (localWater / targetWater) * 100) : 0
     },
     macros: {
       protein: { consumed: consumedP, target: targetMacros.protein, percentage: Math.min(100, Math.round((consumedP / targetMacros.protein) * 100)) },
@@ -172,8 +172,9 @@ function populateDailyMetrics(progress, targetCalDefault = 2000, targetWaterDefa
 
   if (wCon) wCon.textContent = Math.round(water.consumed || 0);
   if (wTar) wTar.textContent = Math.round(water.target || targetWaterDefault);
-  if (wPct) wPct.textContent = `${Math.round(water.percentage || 0)}%`;
-  if (wBar) wBar.style.width = `${Math.min(100, Math.round(water.percentage || 0))}%`;
+  const waterPercentage = Number(water.percentage) || 0;
+  if (wPct) wPct.textContent = `${Number(waterPercentage.toFixed(3))}%`;
+  if (wBar) wBar.style.width = `${Math.min(100, Math.max(0, waterPercentage))}%`;
 
   // Macros
   const p = macros.protein || { consumed: 0, target: targetMacrosDefault.protein, percentage: 0 };

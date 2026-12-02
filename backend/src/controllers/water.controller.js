@@ -12,6 +12,16 @@ async function getWater(req, res, next) {
   }
 }
 
+async function updateWaterTarget(req, res, next) {
+  try {
+    const userId = req.user.userId;
+    const result = await waterService.updateWaterTarget(userId, req.body.target_ml);
+    return sendSuccess(res, 200, 'Hydration target updated successfully.', result);
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function addWater(req, res, next) {
   try {
     const userId = req.user.userId;
@@ -36,6 +46,7 @@ async function deleteWater(req, res, next) {
 
 module.exports = {
   getWater,
+  updateWaterTarget,
   addWater,
   deleteWater
 };

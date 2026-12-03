@@ -1,0 +1,195 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { migrateMealItemSchema } = require('../../backend/src/config/mealItemSchemaMigration');
+
+process.env.NODE_ENV = 'test';
+process.env.DB_HOST = '127.0.0.1';
+process.env.DB_PORT = '1';
+process.env.SQLITE_FILE = path.join(os.tmpdir(), `fitmaster-meal-tracker-${process.pid}.sqlite`);
+const db = require('../../backend/src/config/database');
+const { logMeal, getMealsByDate } = require('../../backend/src/services/meal.service');
+const { createCustomFood, deleteCustomFood } = require('../../backend/src/services/customFood.service');
+
+global.window = global;
+require('../../frontend/js/meal-draft');
+const { MealDraft } = global;
+
+process.on('exit', () => {
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      fs.unlinkSync(`${process.env.SQLITE_FILE}${suffix}`);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+});
+
+function createLegacySchemaPool() {
+  const columns = new Map([
+    ['meal_id', { COLUMN_NAME: 'meal_id', IS_NULLABLE: 'NO' }],
+    ['food_id', { COLUMN_NAME: 'food_id', IS_NULLABLE: 'NO' }]
+  ]);
+  const indexes = new Set(['PRIMARY', 'idx_meal_items_food']);
+  const foreignKeys = new Set(['fk_items_meal', 'fk_items_food']);
+  const statements = [];
+
+  return {
+    statements,
+    async query(sql) {
+      statements.push(sql);
+      if (/INFORMATION_SCHEMA\.COLUMNS/i.test(sql)) {
+        return [[...columns.values()], []];
+      }
+      if (/INFORMATION_SCHEMA\.STATISTICS/i.test(sql)) {
+        return [indexes.has('idx_meal_items_custom_food')
+          ? [{ INDEX_NAME: 'idx_meal_items_custom_food' }]
+          : [], []];
+      }
+      if (/INFORMATION_SCHEMA\.KEY_COLUMN_USAGE/i.test(sql)) {
+        return [foreignKeys.has('fk_items_custom_food')
+          ? [{ CONSTRAINT_NAME: 'fk_items_custom_food' }]
+          : [], []];
+      }
+      if (/ADD COLUMN custom_food_id/i.test(sql)) {
+        columns.set('custom_food_id', { COLUMN_NAME: 'custom_food_id', IS_NULLABLE: 'YES' });
+      } else if (/MODIFY COLUMN food_id INT NULL/i.test(sql)) {
+        columns.set('food_id', { COLUMN_NAME: 'food_id', IS_NULLABLE: 'YES' });
+      } else if (/ADD INDEX idx_meal_items_custom_food/i.test(sql)) {
+        indexes.add('idx_meal_items_custom_food');
+      } else if (/ADD CONSTRAINT fk_items_custom_food/i.test(sql)) {
+        foreignKeys.add('fk_items_custom_food');
+      }
+      return [{ affectedRows: 0 }, []];
+    }
+  };
+}
+
+test('meal item migration upgrades a legacy schema and is idempotent', async () => {
+  const pool = createLegacySchemaPool();
+
+  const changes = await migrateMealItemSchema(pool);
+  assert.deepEqual(changes, [
+    'added meal_items.custom_food_id',
+    'made meal_items.food_id nullable',
+    'indexed meal_items.custom_food_id',
+    'linked meal_items.custom_food_id to custom_foods'
+  ]);
+  assert.deepEqual(await migrateMealItemSchema(pool), []);
+  assert.ok(pool.statements.every((sql) => !/^\s*(DROP|TRUNCATE|DELETE\s+FROM)\b/im.test(sql)));
+});
+
+test('meal draft stages repeated foods and recalculates totals after editing/removing', () => {
+  const oats = {
+    food_id: 36,
+    food_name: 'Rolled Oats',
+    calories_per_100g: 379,
+    protein_per_100g: 13.15,
+    carbs_per_100g: 67.7,
+    fat_per_100g: 6.52,
+    fibre_per_100g: 10.1
+  };
+  const first = MealDraft.createItem(oats, 100);
+  const second = MealDraft.createItem(oats, 50);
+  let items = [first, second];
+
+  assert.notEqual(first.draft_id, second.draft_id);
+  assert.equal(MealDraft.calculateTotals(items).calories, 568.5);
+  items = MealDraft.updateQuantity(items, first.draft_id, 120);
+  assert.equal(items.find((item) => item.quantity_grams === 120).calories, 454.8);
+  items = MealDraft.removeItem(items, second.draft_id);
+  assert.deepEqual(MealDraft.toApiItems(items), [{ food_id: 36, quantity_grams: 120 }]);
+  assert.equal(MealDraft.calculateTotals(items).fibre, 12.12);
+});
+
+test('meal draft supports custom food references and rejects invalid quantities', () => {
+  const custom = MealDraft.createItem({
+    custom_food_id: 7,
+    food_name: 'Homemade Dal',
+    calories_per_100g: 120,
+    protein_per_100g: 8,
+    carbs_per_100g: 20,
+    fat_per_100g: 1,
+    fibre_per_100g: 5
+  }, 125.5);
+
+  assert.deepEqual(MealDraft.toApiItems([custom]), [
+    { custom_food_id: 7, quantity_grams: 125.5 }
+  ]);
+  assert.equal(MealDraft.calculateTotals([custom]).calories, 150.6);
+  assert.throws(() => MealDraft.createItem({ food_id: 1, food_name: 'Food' }, 0));
+  assert.throws(() => MealDraft.updateQuantity([custom], custom.draft_id, 5001));
+});
+
+test('meal service transaction persists repeated and custom foods with correct totals', async () => {
+  await db.testConnection();
+  const suffix = `${process.pid}-${Date.now()}`;
+  const users = [];
+  try {
+    const owner = await db.query(
+      'INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)',
+      ['Meal Test Owner', `meal-owner-${suffix}@gmail.com`, 'test-hash']
+    );
+    const other = await db.query(
+      'INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)',
+      ['Meal Test Other', `meal-other-${suffix}@gmail.com`, 'test-hash']
+    );
+    users.push(owner.insertId, other.insertId);
+    const food = await db.query(
+      `INSERT INTO foods (food_name, category, calories_per_100g, protein_per_100g,
+        carbs_per_100g, fat_per_100g, fibre_per_100g, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['Meal Test Grain', 'Test', 100, 10, 20, 5, 3, 'Test']
+    );
+    const customFood = await createCustomFood(owner.insertId, {
+      food_name: 'Meal Test Custom',
+      calories_per_100g: 200,
+      protein_per_100g: 20,
+      carbs_per_100g: 40,
+      fat_per_100g: 10,
+      fibre_per_100g: 4
+    });
+
+    await logMeal(owner.insertId, {
+      meal_date: '2025-01-03',
+      meal_type: 'breakfast',
+      items: [
+        { food_id: food.insertId, quantity_grams: 100 },
+        { food_id: food.insertId, quantity_grams: 50 },
+        { custom_food_id: customFood.custom_food_id, quantity_grams: 25 }
+      ]
+    });
+
+    const saved = await getMealsByDate(owner.insertId, '2025-01-03');
+    assert.equal(saved.meals.length, 1);
+    assert.equal(saved.meals[0].items.length, 3);
+    assert.deepEqual(saved.daily_totals, {
+      calories: 200,
+      protein: 20,
+      carbs: 40,
+      fat: 10,
+      fibre: 5.5
+    });
+    await assert.rejects(
+      deleteCustomFood(owner.insertId, customFood.custom_food_id),
+      /used in saved meals/
+    );
+
+    await assert.rejects(
+      logMeal(other.insertId, {
+        meal_date: '2025-01-03',
+        meal_type: 'breakfast',
+        items: [{ custom_food_id: customFood.custom_food_id, quantity_grams: 50 }]
+      }),
+      /Custom food not found or access denied/
+    );
+    assert.equal((await getMealsByDate(other.insertId, '2025-01-03')).meals.length, 0);
+    assert.equal((await getMealsByDate(owner.insertId, '2025-01-03')).meals.length, 1);
+  } finally {
+    if (users.length) {
+      await db.query(`DELETE FROM users WHERE user_id IN (${users.map(() => '?').join(',')})`, users);
+    }
+  }
+});

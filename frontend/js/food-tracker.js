@@ -19,6 +19,10 @@ let userGoals      = { daily_calories: 2000, protein_g: 140, carbs_g: 220, fat_g
 let activeCategory = '';
 let activeTab      = 'suggestions';
 let myCustomFoods  = [];           // cached list of user's custom foods
+let mealDraftItems = [];
+let foodSearchRequestId = 0;
+let isSavingMeal = false;
+let invalidDraftQuantities = new Set();
 
 // ─── Built-in Verified Nutrient Databank (per 100g) — synced with DB food_ids 1–95 ───
 const BUILTIN_FOODS = [
@@ -211,10 +215,17 @@ window.openFoodSearchModal = function(mealType) {
 
   // Reset state
   selectedFood = null;
+  mealDraftItems = [];
+  invalidDraftQuantities.clear();
   activeCategory = '';
+  document.querySelectorAll('.category-chip').forEach((chip, index) => {
+    chip.classList.toggle('active', index === 0);
+  });
   document.getElementById('serving-calculator').style.display = 'none';
   document.getElementById('confirm-add-food-btn').disabled = true;
   document.getElementById('serving-grams-input').value = 100;
+  document.getElementById('save-meal-btn').disabled = true;
+  renderMealDraft();
 
   // Open on Suggestions tab
   switchTab('suggestions');
@@ -224,9 +235,18 @@ window.openFoodSearchModal = function(mealType) {
 };
 
 window.closeModal = function() {
+  if (isSavingMeal) return;
+  closeFoodModal();
+};
+
+function closeFoodModal(force = false) {
+  if (isSavingMeal && !force) return;
   const modal = document.getElementById('food-search-modal');
   if (modal) modal.classList.remove('active');
   selectedFood = null;
+  mealDraftItems = [];
+  invalidDraftQuantities.clear();
+  renderMealDraft();
 };
 
 // ─── Tab switching ────────────────────────────────────────────────────────────
@@ -251,6 +271,7 @@ function switchTab(tabName) {
   // Hide serving calculator when switching away from a food selection context
   // but keep it if selectedFood is still set and user is on search/suggestions tab
   if (tabName === 'custom') {
+    selectedFood = null;
     document.getElementById('serving-calculator').style.display = 'none';
     document.getElementById('confirm-add-food-btn').disabled = true;
   }
@@ -261,24 +282,33 @@ function renderSuggestions(mealType) {
   const container = document.getElementById('suggestion-chips');
   if (!container) return;
 
-  const ids = MEAL_SUGGESTIONS[mealType] || [];
-  const foods = ids.map(id => BUILTIN_FOODS.find(f => f.food_id === id)).filter(Boolean);
+  container.textContent = 'Loading suggestions...';
+  api.get('/foods/search?limit=100').then((response) => {
+    const suggestedIds = MEAL_SUGGESTIONS[mealType] || [];
+    const foods = (response?.data?.foods || [])
+      .filter((food) => suggestedIds.includes(Number(food.food_id)));
+    if (foods.length === 0) {
+      container.textContent = 'No suggestions available.';
+      return;
+    }
 
-  if (foods.length === 0) {
-    container.innerHTML = `<div style="color: var(--text-dim); padding: 16px;">No suggestions available.</div>`;
-    return;
-  }
-
-  container.innerHTML = '';
-  foods.forEach(food => {
-    const chip = document.createElement('div');
-    chip.className = 'suggestion-chip';
-    chip.innerHTML = `
-      <div class="suggestion-chip-name">${food.food_name}</div>
-      <div class="suggestion-chip-macros">${food.calories_per_100g} kcal • ${food.protein_per_100g}g P</div>
-    `;
-    chip.addEventListener('click', () => selectFood(food, 'DB'));
-    container.appendChild(chip);
+    container.innerHTML = '';
+    foods.forEach((food) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'suggestion-chip';
+      const name = document.createElement('div');
+      name.className = 'suggestion-chip-name';
+      name.textContent = food.food_name;
+      const macros = document.createElement('div');
+      macros.className = 'suggestion-chip-macros';
+      macros.textContent = `${food.calories_per_100g} kcal • ${food.protein_per_100g}g P`;
+      chip.append(name, macros);
+      chip.addEventListener('click', () => selectFood(food, food.source || 'DB'));
+      container.appendChild(chip);
+    });
+  }).catch((error) => {
+    container.textContent = error.message || 'Could not load suggestions.';
   });
 }
 
@@ -327,6 +357,19 @@ function setupModalListeners() {
 
   // Confirm Add Food
   document.getElementById('confirm-add-food-btn')?.addEventListener('click', confirmAddFood);
+  document.getElementById('save-meal-btn')?.addEventListener('click', saveMealDraft);
+  document.getElementById('meal-draft-list')?.addEventListener('change', (event) => {
+    if (event.target.matches('[data-draft-quantity]')) {
+      updateDraftQuantity(event.target.dataset.draftQuantity, event.target.value);
+    }
+  });
+  document.getElementById('meal-draft-list')?.addEventListener('click', (event) => {
+    const removeButton = event.target.closest('[data-remove-draft]');
+    if (!removeButton) return;
+    mealDraftItems = MealDraft.removeItem(mealDraftItems, removeButton.dataset.removeDraft);
+    invalidDraftQuantities.delete(removeButton.dataset.removeDraft);
+    renderMealDraft();
+  });
 
   // Custom food form
   document.getElementById('add-ingredient-btn')?.addEventListener('click', addIngredientRow);
@@ -342,12 +385,20 @@ async function executeFoodSearch(q) {
   const container = document.getElementById('search-results-list');
   if (!container) return;
 
-  const query = q.toLowerCase();
-  let foods = BUILTIN_FOODS.filter(f => {
-    const matchQ   = !query || f.food_name.toLowerCase().includes(query) || f.category.toLowerCase().includes(query);
-    const matchCat = !activeCategory || f.category.toLowerCase() === activeCategory.toLowerCase();
-    return matchQ && matchCat;
-  });
+  const requestId = ++foodSearchRequestId;
+  container.textContent = 'Searching foods...';
+  const params = new URLSearchParams({ q, category: activeCategory, limit: '100' });
+  let foods;
+  try {
+    const response = await api.get(`/foods/search?${params}`);
+    if (requestId !== foodSearchRequestId) return;
+    foods = response?.data?.foods || [];
+  } catch (error) {
+    if (requestId === foodSearchRequestId) {
+      container.textContent = error.message || 'Could not search foods.';
+    }
+    return;
+  }
 
   if (foods.length === 0) {
     container.innerHTML = `
@@ -366,16 +417,24 @@ async function executeFoodSearch(q) {
     if (selectedFood && selectedFood.food_id === food.food_id && !selectedFood.isCustom) {
       item.classList.add('selected');
     }
-    item.innerHTML = `
-      <div>
-        <div style="font-weight: 600; font-size: 14px; color: #ffffff;">${food.food_name}</div>
-        <div style="font-size: 12px; color: var(--text-dim);">${food.category} • per 100g</div>
-      </div>
-      <div style="text-align: right;">
-        <div style="font-family: var(--font-heading); font-weight: 700; color: var(--primary-light); font-size: 14px;">${food.calories_per_100g} kcal</div>
-        <div style="font-size: 11px; color: var(--text-muted);">${food.protein_per_100g}g P • ${food.carbs_per_100g}g C</div>
-      </div>
-    `;
+    const details = document.createElement('div');
+    const name = document.createElement('div');
+    name.style.cssText = 'font-weight: 600; font-size: 14px; color: #ffffff;';
+    name.textContent = food.food_name;
+    const category = document.createElement('div');
+    category.style.cssText = 'font-size: 12px; color: var(--text-dim);';
+    category.textContent = `${food.category} • per 100g`;
+    details.append(name, category);
+    const macros = document.createElement('div');
+    macros.style.cssText = 'text-align: right;';
+    const calories = document.createElement('div');
+    calories.style.cssText = 'font-family: var(--font-heading); font-weight: 700; color: var(--primary-light); font-size: 14px;';
+    calories.textContent = `${food.calories_per_100g} kcal`;
+    const protein = document.createElement('div');
+    protein.style.cssText = 'font-size: 11px; color: var(--text-muted);';
+    protein.textContent = `${food.protein_per_100g}g P • ${food.carbs_per_100g}g C`;
+    macros.append(calories, protein);
+    item.append(details, macros);
     item.addEventListener('click', () => {
       document.querySelectorAll('.search-result-item').forEach(el => el.classList.remove('selected'));
       item.classList.add('selected');
@@ -414,56 +473,116 @@ function updateDynamicServingCalculation() {
 async function confirmAddFood() {
   if (!selectedFood) return;
   const gramsInput = document.getElementById('serving-grams-input');
-  const grams = parseFloat(gramsInput?.value) || 100;
+  const grams = Number(gramsInput?.value);
   const confirmBtn = document.getElementById('confirm-add-food-btn');
-
-  confirmBtn.disabled = true;
-  confirmBtn.innerHTML = '<span class="spinner"></span> Adding...';
-
-  try {
-    if (selectedFood.isCustom) {
-      // Custom food — POST with custom_food_id
-      await api.post('/meals', {
-        meal_date:  currentDate,
-        meal_type:  activeMealType,
-        items: [{ custom_food_id: selectedFood.custom_food_id, quantity_grams: grams }]
-      });
-    } else {
-      // Regular food — POST with food_id
-      await api.post('/meals', {
-        meal_date:  currentDate,
-        meal_type:  activeMealType,
-        items: [{ food_id: selectedFood.food_id, quantity_grams: grams }]
-      });
-    }
-    showToast('Food Added', `Added ${grams}g ${selectedFood.food_name} to ${activeMealType}!`, 'success');
-  } catch (e) {
-    console.warn('API meal save failed, using local fallback:', e);
-    if (!api.isNetworkError(e)) {
-      showToast('Food Not Added', e.message || 'Could not save this meal.', 'error');
-      confirmBtn.disabled = false;
-      confirmBtn.innerHTML = 'Add to Meal';
-      return;
-    }
-    const mult = grams / 100;
-    const foodItem = {
-      food_id:        selectedFood.food_id || null,
-      food_name:      selectedFood.food_name,
-      quantity_grams: grams,
-      calories:       Math.round((selectedFood.calories_per_100g || 0) * mult),
-      protein:        Number(((selectedFood.protein_per_100g  || 0) * mult).toFixed(1)),
-      carbs:          Number(((selectedFood.carbs_per_100g    || 0) * mult).toFixed(1)),
-      fat:            Number(((selectedFood.fat_per_100g      || 0) * mult).toFixed(1)),
-      category:       selectedFood.category || 'Custom'
-    };
-    saveFoodItemLocally(currentDate, activeMealType, foodItem);
-    showToast('Food Added (Offline)', 'Saved locally.', 'info');
+  if (!MealDraft.isValidQuantity(grams)) {
+    showToast('Invalid Quantity', 'Enter a quantity from 1 to 5000 grams.', 'error');
+    return;
   }
 
-  closeModal();
-  confirmBtn.disabled = false;
-  confirmBtn.innerHTML = 'Add to Meal';
-  await loadDailyTrackerData();
+  confirmBtn.disabled = true;
+  try {
+    mealDraftItems.push(MealDraft.createItem(selectedFood, grams));
+    renderMealDraft();
+    showToast('Added to Meal Draft', `${grams}g ${selectedFood.food_name} is ready to save.`, 'success');
+    selectedFood = null;
+    document.getElementById('serving-calculator').style.display = 'none';
+  } catch (error) {
+    showToast('Food Not Added', error.message || 'Could not stage this food.', 'error');
+  } finally {
+    confirmBtn.disabled = true;
+  }
+}
+
+function updateDraftQuantity(draftId, value) {
+  try {
+    mealDraftItems = MealDraft.updateQuantity(mealDraftItems, draftId, value);
+    invalidDraftQuantities.delete(draftId);
+    renderMealDraft();
+  } catch (error) {
+    invalidDraftQuantities.add(draftId);
+    const input = document.querySelector(`[data-draft-quantity="${draftId}"]`);
+    input?.setCustomValidity(error.message);
+    input?.reportValidity();
+    document.getElementById('save-meal-btn').disabled = true;
+  }
+}
+
+function renderMealDraft() {
+  const list = document.getElementById('meal-draft-list');
+  const saveButton = document.getElementById('save-meal-btn');
+  const totalsContainer = document.getElementById('meal-draft-totals');
+  if (!list || !saveButton || !totalsContainer) return;
+
+  list.innerHTML = '';
+  if (mealDraftItems.length === 0) {
+    list.textContent = 'No foods selected yet.';
+  } else {
+    mealDraftItems.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'meal-draft-item';
+      const heading = document.createElement('div');
+      heading.className = 'meal-draft-heading';
+      heading.textContent = item.food_name;
+      const quantity = document.createElement('input');
+      quantity.type = 'number';
+      quantity.min = '1';
+      quantity.max = '5000';
+      quantity.step = '0.1';
+      quantity.value = item.quantity_grams;
+      quantity.setAttribute('aria-label', `${item.food_name} quantity in grams`);
+      quantity.dataset.draftQuantity = item.draft_id;
+      if (invalidDraftQuantities.has(item.draft_id)) quantity.setAttribute('aria-invalid', 'true');
+      const nutrients = document.createElement('div');
+      nutrients.className = 'meal-draft-nutrients';
+      nutrients.textContent = `${item.calories} kcal · P ${item.protein}g · C ${item.carbs}g · F ${item.fat}g · Fibre ${item.fibre}g`;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn btn-secondary btn-sm';
+      remove.dataset.removeDraft = item.draft_id;
+      remove.textContent = 'Remove';
+      const controls = document.createElement('div');
+      controls.className = 'meal-draft-controls';
+      const quantityLabel = document.createElement('label');
+      quantityLabel.textContent = 'Quantity (g)';
+      quantityLabel.appendChild(quantity);
+      controls.append(quantityLabel, remove);
+      row.append(heading, nutrients, controls);
+      list.appendChild(row);
+    });
+  }
+
+  const totals = MealDraft.calculateTotals(mealDraftItems);
+  totalsContainer.textContent = `Totals: ${totals.calories} kcal · Protein ${totals.protein}g · Carbohydrates ${totals.carbs}g · Fat ${totals.fat}g · Fibre ${totals.fibre}g`;
+  saveButton.disabled = mealDraftItems.length === 0 || isSavingMeal || invalidDraftQuantities.size > 0;
+}
+
+async function saveMealDraft() {
+  if (!mealDraftItems.length || isSavingMeal) return;
+  isSavingMeal = true;
+  const saveButton = document.getElementById('save-meal-btn');
+  saveButton.disabled = true;
+  saveButton.textContent = 'Saving Meal...';
+  try {
+    await api.post('/meals', {
+      meal_date: currentDate,
+      meal_type: activeMealType,
+      items: MealDraft.toApiItems(mealDraftItems)
+    });
+    const savedCount = mealDraftItems.length;
+    mealDraftItems = [];
+    renderMealDraft();
+    showToast('Meal Saved', `Saved ${savedCount} item${savedCount === 1 ? '' : 's'} to ${activeMealType}.`, 'success');
+    closeFoodModal(true);
+    await loadDailyTrackerData();
+  } catch (error) {
+    showToast('Meal Not Saved', error.message || 'Could not save this meal.', 'error');
+  } finally {
+    isSavingMeal = false;
+    saveButton.disabled =
+    mealDraftItems.length === 0 || invalidDraftQuantities.size > 0;
+    saveButton.textContent = 'Save Meal';
+  }
 }
 
 // ─── Custom Food Tab ──────────────────────────────────────────────────────────
@@ -591,23 +710,39 @@ async function saveCustomFood() {
 async function addCustomFoodOnce() {
   const { name, qty, unit, cal, prot, carbs, fat, fibre } = getCustomFoodFormData();
   if (!name) { showToast('Required', 'Please enter a food name.', 'error'); return; }
+  if (!MealDraft.isValidQuantity(qty)) {
+    showToast('Invalid Quantity', 'Enter a quantity from 1 to 5000 grams.', 'error');
+    return;
+  }
 
-  // Build a temporary food object for the serving calculator
-  const tempFood = {
-    food_name:         name,
-    calories_per_100g: cal,
-    protein_per_100g:  prot,
-    carbs_per_100g:    carbs,
-    fat_per_100g:      fat,
-    fibre_per_100g:    fibre,
-    isCustom:          true,
-    isTemporary:       true
-  };
-
-  // Show serving calculator pre-filled with the entered qty
-  selectFood(tempFood, 'Custom (once)');
-  document.getElementById('serving-grams-input').value = qty;
-  updateDynamicServingCalculation();
+  const button = document.getElementById('add-custom-once-btn');
+  button.disabled = true;
+  button.textContent = 'Saving custom food...';
+  try {
+    const response = await api.post('/foods/custom', {
+      food_name: name,
+      calories_per_100g: cal,
+      protein_per_100g: prot,
+      carbs_per_100g: carbs,
+      fat_per_100g: fat,
+      fibre_per_100g: fibre,
+      serving_weight_g: qty,
+      unit,
+      ingredients: getCustomFoodFormData().ingredients
+    });
+    const food = response?.data;
+    if (!food?.custom_food_id) throw new Error('The saved custom food could not be loaded.');
+    selectFood(food, 'Custom');
+    document.getElementById('serving-grams-input').value = qty;
+    updateDynamicServingCalculation();
+    myCustomFoods = [];
+    showToast('Custom Food Ready', 'It is saved to My Foods and ready to add to your meal.', 'success');
+  } catch (error) {
+    showToast('Could Not Add Custom Food', error.message || 'Could not save this custom food.', 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = '➕ Add to Meal (once)';
+  }
 }
 
 function clearCustomFoodForm() {
@@ -700,7 +835,7 @@ function renderMyFoodItem(container, food) {
       const cEl = document.getElementById('my-foods-count');
       if (cEl) cEl.textContent = `${myCustomFoods.length} custom food${myCustomFoods.length !== 1 ? 's' : ''}`;
     } catch (err) {
-      showToast('Error', err.message || 'Could not delete custom food.', 'error');
+      showToast('Cannot Delete Food', err.message || 'Could not delete custom food.', 'error');
     }
   });
 

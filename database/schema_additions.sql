@@ -25,14 +25,7 @@ CREATE TABLE IF NOT EXISTS custom_foods (
         ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Alter meal_items to allow nullable food_id and add custom_food_id
--- Run once on existing databases (safe with IF NOT EXISTS equivalent guard)
-ALTER TABLE meal_items
-    MODIFY COLUMN food_id INT NULL,
-    ADD COLUMN IF NOT EXISTS custom_food_id INT NULL,
-    ADD INDEX IF NOT EXISTS idx_meal_items_custom_food (custom_food_id),
-    ADD CONSTRAINT fk_items_custom_food
-        FOREIGN KEY (custom_food_id) REFERENCES custom_foods(custom_food_id)
-        ON DELETE SET NULL
-        ON UPDATE CASCADE;
+-- Existing databases receive the non-destructive meal_items migration when the
+-- backend connects. It checks INFORMATION_SCHEMA before altering the table, so
+-- deploying against TiDB/MySQL does not require rerunning non-idempotent DDL.
 

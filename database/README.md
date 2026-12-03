@@ -34,9 +34,15 @@ This directory contains the relational database schema, initial seed data, and a
 # 2. Run the DDL schema to create database and tables
 mysql -u root -p < database/schema.sql
 
-# 3. Seed initial real nutritional foods and demo user
+# 3. Seed the verified nutritional food reference rows
 mysql -u root -p fitmaster_ai < database/seed.sql
 ```
+
+On a legacy database, the backend checks `INFORMATION_SCHEMA` at startup and
+adds `meal_items.custom_food_id`, makes `food_id` nullable, and adds the custom
+food index/foreign key only when missing. These changes preserve existing meal
+rows. Production credentials must have the corresponding DDL permissions; a
+migration failure prevents the backend from starting in production.
 
 ### Option B: Windows Command Prompt / PowerShell
 ```cmd

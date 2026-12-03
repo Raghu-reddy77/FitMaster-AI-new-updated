@@ -171,6 +171,26 @@ async function updateCustomFood(userId, customFoodId, data) {
  * @param {number} customFoodId
  */
 async function deleteCustomFood(userId, customFoodId) {
+  const ownedFood = await db.query(
+    'SELECT custom_food_id FROM custom_foods WHERE custom_food_id = ? AND user_id = ?',
+    [customFoodId, userId]
+  );
+  if (ownedFood.length === 0) {
+    const err = new Error('Custom food not found or access denied.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const usage = await db.query(
+    'SELECT COUNT(*) AS meal_item_count FROM meal_items WHERE custom_food_id = ?',
+    [customFoodId]
+  );
+  if (Number(usage[0]?.meal_item_count || 0) > 0) {
+    const err = new Error('This custom food is used in saved meals and cannot be deleted.');
+    err.statusCode = 409;
+    throw err;
+  }
+
   const result = await db.query(
     'DELETE FROM custom_foods WHERE custom_food_id = ? AND user_id = ?',
     [customFoodId, userId]

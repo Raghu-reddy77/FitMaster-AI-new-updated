@@ -6,6 +6,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const { migrateMealItemSchema } = require('./mealItemSchemaMigration');
 require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
@@ -462,10 +463,14 @@ async function testConnection() {
     const [rows] = await conn.query('SELECT 1 + 1 AS test, DATABASE() AS current_db, VERSION() AS mysql_version');
     conn.release();
 
+    const schemaMigrations = await migrateMealItemSchema(testPool);
     mysqlPool = testPool;
     activeDriver = 'mysql';
 
     console.log('[Database Connection]: SUCCESS (MySQL 8.0+)');
+    if (schemaMigrations.length > 0) {
+      console.log(`[DB Migration]: ${schemaMigrations.join('; ')}`);
+    }
     console.log(`  MySQL Version  : ${rows[0]?.mysql_version || '8.x'}`);
     console.log(`  Active Database: ${rows[0]?.current_db || dbConfig.database}`);
     console.log(`  Host / Port    : ${dbConfig.host}:${dbConfig.port}`);

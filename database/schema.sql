@@ -99,6 +99,32 @@ CREATE TABLE IF NOT EXISTS foods (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- -----------------------------------------------------------------------------
+-- User-created foods, private to their owner
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS custom_foods (
+    custom_food_id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    food_name VARCHAR(255) NOT NULL,
+    calories_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    protein_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    carbs_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    fat_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    fibre_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    serving_size VARCHAR(50) DEFAULT '100g',
+    serving_weight_g DECIMAL(8,2) DEFAULT 100.00,
+    unit VARCHAR(20) DEFAULT 'grams',
+    ingredients_json TEXT,
+    is_estimated TINYINT(1) DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_custom_foods_user (user_id),
+    CONSTRAINT fk_custom_foods_user
+        FOREIGN KEY (user_id) REFERENCES users(user_id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- -----------------------------------------------------------------------------
 -- Table 5: meals
 -- Meal headers logged by users for specific dates and meal slots
 -- -----------------------------------------------------------------------------
@@ -127,7 +153,8 @@ CREATE TABLE IF NOT EXISTS meals (
 CREATE TABLE IF NOT EXISTS meal_items (
     meal_item_id INT AUTO_INCREMENT PRIMARY KEY,
     meal_id INT NOT NULL,
-    food_id INT NOT NULL,
+    food_id INT NULL,
+    custom_food_id INT NULL,
     quantity_grams DECIMAL(8,2) NOT NULL,
     calories DECIMAL(8,2) NOT NULL,
     protein DECIMAL(8,2) NOT NULL,
@@ -137,12 +164,17 @@ CREATE TABLE IF NOT EXISTS meal_items (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_meal_items_meal (meal_id),
     INDEX idx_meal_items_food (food_id),
+    INDEX idx_meal_items_custom_food (custom_food_id),
     CONSTRAINT fk_items_meal
         FOREIGN KEY (meal_id) REFERENCES meals(meal_id)
         ON DELETE CASCADE
         ON UPDATE CASCADE,
     CONSTRAINT fk_items_food
         FOREIGN KEY (food_id) REFERENCES foods(food_id)
+        ON DELETE RESTRICT
+        ON UPDATE CASCADE,
+    CONSTRAINT fk_items_custom_food
+        FOREIGN KEY (custom_food_id) REFERENCES custom_foods(custom_food_id)
         ON DELETE RESTRICT
         ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -274,31 +306,6 @@ CREATE TABLE IF NOT EXISTS nutrition_goals_history (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_goals_history_user (user_id),
     CONSTRAINT fk_goals_history_user
-        FOREIGN KEY (user_id) REFERENCES users(user_id)
-        ON DELETE CASCADE
-        ON UPDATE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- Table 13: custom_foods (user-created foods, private per user)
--- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS custom_foods (
-    custom_food_id INT AUTO_INCREMENT PRIMARY KEY,
-    user_id INT NOT NULL,
-    food_name VARCHAR(255) NOT NULL,
-    calories_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-    protein_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-    carbs_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-    fat_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-    fibre_per_100g DECIMAL(8,2) NOT NULL DEFAULT 0.00,
-    serving_size VARCHAR(50) DEFAULT '100g',
-    serving_weight_g DECIMAL(8,2) DEFAULT 100.00,
-    unit VARCHAR(20) DEFAULT 'grams',
-    ingredients_json TEXT,
-    is_estimated TINYINT(1) DEFAULT 0,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_custom_foods_user (user_id),
-    CONSTRAINT fk_custom_foods_user
         FOREIGN KEY (user_id) REFERENCES users(user_id)
         ON DELETE CASCADE
         ON UPDATE CASCADE

@@ -31,15 +31,13 @@ app.use(express.urlencoded({ extended: true }));
 // Frontend path
 const frontendPath = path.resolve(__dirname, '../../frontend');
 
-// Root URL — serve login page BEFORE express.static so it takes priority over index.html.
-// The client-side auth guard (auth.js) will redirect to dashboard.html if already logged in.
+// Serve the public landing page before static assets so it is also used at the root URL.
 app.get('/', (req, res) => {
-  res.sendFile(path.join(frontendPath, 'login.html'));
+  res.sendFile(path.join(frontendPath, 'index.html'));
 });
 
-// /index.html also serves login (landing page no longer used as app entry point)
 app.get('/index.html', (req, res) => {
-  res.sendFile(path.join(frontendPath, 'login.html'));
+  res.sendFile(path.join(frontendPath, 'index.html'));
 });
 
 // Serve remaining frontend static assets (CSS, JS, images, other HTML pages)

@@ -1,6 +1,6 @@
 /**
  * FitMaster AI – Dual-Mode Database Configuration & Connection Pool
- * Supports MySQL 8.0+ via mysql2/promise with transparent SQLite fallback (better-sqlite3).
+ * Supports MySQL 8.0+ via mysql2/promise with a non-production SQLite fallback (better-sqlite3).
  * Ensures zero-configuration operation while maintaining 100% relational schema fidelity.
  */
 
@@ -340,64 +340,6 @@ function initSqlite() {
     }
   }
 
-  // Seed demo user and records if empty
-  const userCount = sqliteDb.prepare('SELECT COUNT(*) as count FROM users').get().count;
-  if (userCount === 0) {
-    const today = new Date().toISOString().split('T')[0];
-    sqliteDb.prepare(`
-      INSERT INTO users (user_id, name, email, password_hash)
-      VALUES (1, 'Demo User', 'demo@fitmaster.ai', '$2a$10$i7wVX0XBsLztxfc/vFKhrOyZwURu3OKaCoYk.hf6O6jxPoi1Je5sO')
-    `).run();
-
-    sqliteDb.prepare(`
-      INSERT INTO user_profiles (profile_id, user_id, age, gender, height_cm, weight_kg, activity_level, fitness_goal)
-      VALUES (1, 1, 24, 'male', 178.00, 75.00, 'moderately_active', 'lean_muscle_gain')
-    `).run();
-
-    sqliteDb.prepare(`
-      INSERT INTO nutrition_goals (goal_id, user_id, daily_calories, protein_g, carbs_g, fat_g, water_ml, bmi, bmr, tdee)
-      VALUES (1, 1, 3058.63, 165.00, 408.49, 84.96, 2625.00, 23.67, 1747.50, 2708.63)
-    `).run();
-
-    // Weight history
-    const d28 = new Date(Date.now() - 28 * 86400000).toISOString().split('T')[0];
-    const d21 = new Date(Date.now() - 21 * 86400000).toISOString().split('T')[0];
-    const d14 = new Date(Date.now() - 14 * 86400000).toISOString().split('T')[0];
-    const d7 = new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0];
-
-    const insertWeight = sqliteDb.prepare('INSERT INTO weight_history (user_id, recorded_date, weight_kg, notes) VALUES (?, ?, ?, ?)');
-    insertWeight.run(1, d28, 73.80, 'Baseline starting weight');
-    insertWeight.run(1, d21, 74.20, 'Week 1 check-in');
-    insertWeight.run(1, d14, 74.50, 'Surplus maintained');
-    insertWeight.run(1, d7, 74.80, 'Strength gains noticeable');
-    insertWeight.run(1, today, 75.00, 'Current weigh-in');
-
-    // Water logs for today
-    const insertWater = sqliteDb.prepare('INSERT INTO water_intake (user_id, intake_date, amount_ml) VALUES (?, ?, ?)');
-    insertWater.run(1, today, 500);
-    insertWater.run(1, today, 350);
-    insertWater.run(1, today, 500);
-    insertWater.run(1, today, 250);
-
-    // Today's meals (Breakfast & Lunch)
-    sqliteDb.prepare(`
-      INSERT INTO meals (meal_id, user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
-      VALUES (1, 1, ?, 'breakfast', 498.50, 27.10, 89.20, 6.20, 11.20)
-    `).run(today);
-
-    sqliteDb.prepare(`
-      INSERT INTO meals (meal_id, user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
-      VALUES (2, 1, ?, 'lunch', 566.00, 63.80, 54.80, 8.80, 5.40)
-    `).run(today);
-
-    sqliteDb.prepare('INSERT INTO meal_items (meal_id, food_id, quantity_grams, calories, protein, carbs, fat, fibre) VALUES (1, 3, 80, 303.2, 10.52, 54.16, 5.22, 8.08)').run();
-    sqliteDb.prepare('INSERT INTO meal_items (meal_id, food_id, quantity_grams, calories, protein, carbs, fat, fibre) VALUES (1, 15, 150, 88.5, 15.29, 5.40, 0.59, 0)').run();
-    sqliteDb.prepare('INSERT INTO meal_items (meal_id, food_id, quantity_grams, calories, protein, carbs, fat, fibre) VALUES (1, 27, 120, 106.8, 1.31, 27.41, 0.40, 3.12)').run();
-    sqliteDb.prepare('INSERT INTO meal_items (meal_id, food_id, quantity_grams, calories, protein, carbs, fat, fibre) VALUES (2, 1, 200, 246, 5.48, 51.16, 1.94, 3.20)').run();
-    sqliteDb.prepare('INSERT INTO meal_items (meal_id, food_id, quantity_grams, calories, protein, carbs, fat, fibre) VALUES (2, 19, 180, 297, 55.84, 0, 6.43, 0)').run();
-
-    console.log('[SQLite Fallback]: Seeded demo user (demo@fitmaster.ai), biometrics, target goals, and meals.');
-  }
 }
 
 /**

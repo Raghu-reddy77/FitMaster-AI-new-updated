@@ -14,8 +14,9 @@ The frontend uses the same-origin `/api` base path. The backend applies `CLIENT_
 ## 1. Authentication Endpoints (`/api/auth`)
 | Method | Endpoint | Description | Protected |
 |---|---|---|---|
-| `POST` | `/api/auth/register` | Register a new user (`name`, `email`, `password`) | No |
+| `POST` | `/api/auth/register` | Register a new user (`name`, Gmail `email`, strong `password`, matching `confirmPassword`) | No |
 | `POST` | `/api/auth/login` | Authenticate user & receive JWT token | No |
+| `GET` | `/api/auth/session` | Validate the current JWT and return its public user identity | Yes |
 | `POST` | `/api/auth/logout` | Acknowledge logout; the stateless JWT is cleared by the client and remains valid until expiry | Yes |
 
 ## 2. User Profile (`/api/users`)

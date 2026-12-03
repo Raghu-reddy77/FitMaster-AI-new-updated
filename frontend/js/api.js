@@ -51,6 +51,13 @@ function showToast(title, message, type = 'success') {
   }, 4000);
 }
 
+function isPublicAuthPage(pathname) {
+  return pathname === '/' ||
+    pathname.endsWith('/index.html') ||
+    pathname.endsWith('/login.html') ||
+    pathname.endsWith('/register.html');
+}
+
 /**
  * Core Request Dispatcher
  */
@@ -105,12 +112,12 @@ async function request(endpoint, options = {}) {
       clearCachedAccountData();
 
       const currentPath = window.location.pathname;
-      if (!currentPath.includes('login.html') && !currentPath.includes('register.html') && currentPath !== '/') {
+      if (!isPublicAuthPage(currentPath)) {
         window.location.href = 'login.html';
       }
     }
 
-    const errorMessage = data?.message || data?.errors?.[0]?.message || 'An unexpected error occurred.';
+    const errorMessage = data?.errors?.[0]?.message || data?.message || 'An unexpected error occurred.';
     const error = new Error(errorMessage);
     error.status = response.status;
     error.data = data;

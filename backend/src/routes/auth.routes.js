@@ -7,6 +7,7 @@ const authenticateToken = require('../middleware/auth.middleware');
 
 router.post('/register', registerValidator, validate, authController.register);
 router.post('/login', loginValidator, validate, authController.login);
+router.get('/session', authenticateToken, authController.getSession);
 router.post('/logout', authenticateToken, authController.logout);
 
 module.exports = router;

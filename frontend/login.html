@@ -40,7 +40,10 @@
           <div style="display: flex; justify-content: space-between; margin-bottom: 7px;">
             <label class="form-label" for="login-password" style="margin-bottom: 0;">Password</label>
           </div>
-          <input type="password" id="login-password" class="form-control" placeholder="••••••••" required autocomplete="current-password">
+          <div class="password-field">
+            <input type="password" id="login-password" class="form-control" placeholder="••••••••" required autocomplete="current-password">
+            <button type="button" class="password-toggle" data-password-toggle="login-password" aria-controls="login-password" aria-pressed="false">Show</button>
+          </div>
         </div>
 
         <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block" style="padding: 13px;">

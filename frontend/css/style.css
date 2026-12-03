@@ -72,6 +72,10 @@ html, body {
   overflow-x: hidden;
 }
 
+html.auth-checking body {
+  visibility: hidden;
+}
+
 /* Ambient Background Glow */
 body::before {
   content: '';

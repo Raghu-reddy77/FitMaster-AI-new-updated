@@ -123,11 +123,10 @@ The frontend calls the same-origin `/api` path because Express serves both the A
 
 ---
 
-## 7. Demo Credentials
-The database is pre-seeded with a complete sample user, biometric history, and today's meal records:
-- **Email**: `demo@fitmaster.ai`
-- **Password**: `Password@123`
-- *Or click "1-Click Demo Login" directly on the login / landing page.*
+## 7. Authentication
+The application opens on a public landing page with separate sign-in and account creation options. Registration accepts only Gmail addresses and requires an 8–64 character password with uppercase and lowercase letters, a number, a special character, and no spaces. Existing sessions are checked against the backend before private pages are displayed.
+
+The backend uses TiDB Cloud/MySQL when configured. SQLite is only a non-production development/test fallback; production startup fails if the MySQL connection cannot be established. New local databases do not create demo users or credentials.
 
 ---
 
@@ -148,4 +147,4 @@ Training convergence curves are generated from saved training history and served
 ## 9. Academic Integrity & Architectural Constraints
 - **Strict Per-100g Standardization**: All nutritional calculations adhere to standard biochemical formulas: $\text{Nutrient Intake} = \frac{\text{Grams Consumed}}{100} \times \text{Nutrient Value per 100g}$.
 - **Isolated Research Module**: In compliance with academic guidelines, OpenCV is used strictly for an isolated edge detection and image segmentation benchmarking research paper module (`ai-service/cv_research/`), with **no** camera-based food recognition scanner in the core application.
-- **Dual-Mode Persistence**: The backend features automated fallback to an embedded SQLite database (`database/fitmaster.sqlite`) containing all 11 tables and 95 verified foods, ensuring seamless portability and immediate zero-configuration grading.
+- **Development Persistence**: The backend can use an embedded SQLite database for non-production development/testing. Production uses the configured MySQL-compatible database (including TiDB Cloud) and never falls back to SQLite.

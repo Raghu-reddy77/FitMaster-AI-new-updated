@@ -24,7 +24,7 @@ function authenticateToken(req, res, next) {
     if (!JWT_SECRET) {
       return sendError(res, 500, 'Authentication is not configured on this server.');
     }
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
     req.user = decoded;
     next();
   } catch (error) {

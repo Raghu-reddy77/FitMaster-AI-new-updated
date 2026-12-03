@@ -52,6 +52,20 @@ test('API client distinguishes network failures and clears cached account data a
 
   context.fetch = async () => ({
     ok: false,
+    status: 422,
+    text: async () => JSON.stringify({
+      success: false,
+      message: 'Validation failed. Please verify the provided request data.',
+      errors: [{ field: 'email', message: 'Please enter a valid Gmail address.' }]
+    })
+  });
+  await assert.rejects(context.window.api.post('/auth/register', {}), (error) => {
+    assert.equal(error.message, 'Please enter a valid Gmail address.');
+    return true;
+  });
+
+  context.fetch = async () => ({
+    ok: false,
     status: 401,
     text: async () => '{"success":false,"message":"Token expired"}'
   });

@@ -508,6 +508,18 @@ async function testConnection() {
         throw new Error('Production database must remain fitmaster_ai.');
       }
       historicalFoodNameMigration = await ensureHistoricalFoodNameColumn(testPool);
+      const [productionDatabaseRows] = await testPool.query(
+        'SELECT DATABASE() AS selected_database'
+      );
+      if (productionDatabaseRows[0]?.selected_database !== 'fitmaster_ai') {
+        throw new Error('Production database must remain fitmaster_ai.');
+      }
+      try {
+        hydrationHistoryMigrations = await migrateHydrationHistorySchema(testPool);
+      } catch (error) {
+        console.error(`[DB Migration Error] nutrition_goals_history: ${safeDatabaseError(error)}`);
+        throw error;
+      }
     } else if (dbConfig.database === 'fitmaster') {
       schemaMigrations = await migrateMealItemSchema(testPool);
       hydrationHistoryMigrations = [];

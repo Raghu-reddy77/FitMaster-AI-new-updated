@@ -32,12 +32,13 @@ This directory contains the relational database schema, initial seed data, and a
 
 ### Render production historical-food-name migration
 
-The production backend performs one targeted, idempotent migration during
-startup: it adds `meal_items.historical_food_name VARCHAR(255) NULL` only when
-the selected database is exactly `fitmaster_ai`. It verifies the column before
-the server starts. This production path does not run the broader meal-item
-migration, backfill rows, or modify existing meal records. Do not set or copy
-production database credentials into the local root `.env`.
+The production backend performs two targeted, idempotent migrations during
+startup, only when both the configured and selected database are exactly
+`fitmaster_ai`: it adds `meal_items.historical_food_name VARCHAR(255) NULL` if
+missing and creates/validates `nutrition_goals_history`. It verifies both
+schemas before the server starts. This production path does not run the broader
+meal-item migration, backfill rows, or modify existing meal records. Do not set
+or copy production database credentials into the local root `.env`.
 
 Before deploying this change, take a TiDB Cloud backup/snapshot of the existing
 production database. Keep the existing Render `DB_NAME=fitmaster_ai` and all
@@ -51,9 +52,16 @@ SHOW COLUMNS FROM meal_items LIKE 'historical_food_name';
 ```
 
 `SELECT DATABASE()` must return `fitmaster_ai`; the column must be nullable
-`varchar(255)`. Then save a meal using a dedicated production QA account and
-confirm the API returns success and the saved item name. Do not use a real
-user's account or run the staging initializer against production.
+`varchar(255)`. Confirm the hydration table with:
+
+```sql
+SHOW TABLES LIKE 'nutrition_goals_history';
+SHOW COLUMNS FROM nutrition_goals_history;
+```
+
+Then save a meal and update/retrieve a water target using dedicated production
+QA credentials; confirm the API response values persist after reload. Do not
+use a real user's account or run the staging initializer against production.
 
 ### TiDB Cloud Staging
 
@@ -82,9 +90,8 @@ mysql -u root -p fitmaster_ai < database/seed.sql
 On non-production staging (`DB_NAME=fitmaster`), the backend checks
 `INFORMATION_SCHEMA` at startup and applies the broader meal-item and hydration
 history migrations. These are not run on production. Production startup only
-applies the targeted additive historical-food-name migration described above;
-it requires DDL permission and fails startup explicitly if the column cannot
-be verified.
+applies the two targeted migrations described above; it requires DDL
+permissions and fails startup explicitly if either schema cannot be verified.
 
 ### Option B: Windows Command Prompt / PowerShell
 ```cmd

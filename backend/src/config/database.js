@@ -11,20 +11,35 @@ const { migrateHydrationHistorySchema } = require('./hydrationHistorySchemaMigra
 require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
+function getTlsOptions() {
+  const options = {
+    minVersion: 'TLSv1.2',
+    rejectUnauthorized: true
+  };
+  if (process.env.DB_SSL_CA) {
+    options.ca = fs.readFileSync(path.resolve(process.env.DB_SSL_CA));
+  }
+  return options;
+}
+
+function isRemoteDatabaseConfigured() {
+  const host = (process.env.DB_HOST || '').toLowerCase();
+  return Boolean(host && !['localhost', '127.0.0.1', '::1'].includes(host));
+}
+
+function safeDatabaseError(error) {
+  let message = error?.message || 'Unknown database connection error';
+  if (dbConfig.password) message = message.split(dbConfig.password).join('[REDACTED]');
+  return `${error?.code || 'UNKNOWN'}: ${message}`;
+}
 
 const dbConfig = {
   host: process.env.DB_HOST || 'localhost',
   port: parseInt(process.env.DB_PORT, 10) || 3306,
-
-  // Secure connection for TiDB Cloud
-  ssl: {
-    minVersion: 'TLSv1.2',
-    rejectUnauthorized: true
-  },
-
-  user: process.env.DB_USER || 'root',
+  ssl: getTlsOptions(),
+  user: process.env.DB_USER || '',
   password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'fitmaster_ai',
+  database: process.env.DB_NAME || 'fitmaster',
   waitForConnections: true,
   connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT, 10) || 10,
   queueLimit: 0,
@@ -386,7 +401,7 @@ async function query(sql, params = []) {
       const [results] = await mysqlPool.query(sql, params);
       return results;
     } catch (err) {
-      console.error('[MySQL Query Error]:', err.message);
+      console.error('[MySQL Query Error]:', safeDatabaseError(err));
       throw err;
     }
   }
@@ -470,24 +485,37 @@ async function testConnection() {
   const mysql = require('mysql2/promise');
   let testPool;
 
+  if (isRemoteDatabaseConfigured()) {
+    const missing = ['DB_USER', 'DB_PASSWORD', 'DB_NAME']
+      .filter((name) => !process.env[name]);
+    if (missing.length > 0) {
+      throw new Error(`Remote database configuration is incomplete: ${missing.join(', ')}.`);
+    }
+  }
+
   try {
     testPool = mysql.createPool(dbConfig);
     const conn = await testPool.getConnection();
     const [rows] = await conn.query('SELECT 1 + 1 AS test, DATABASE() AS current_db, VERSION() AS mysql_version');
     conn.release();
 
-    const schemaMigrations = await migrateMealItemSchema(testPool);
-    let hydrationHistoryMigrations;
-    try {
-      hydrationHistoryMigrations = await migrateHydrationHistorySchema(testPool);
-    } catch (error) {
-      console.error(`[DB Migration Error] nutrition_goals_history: ${error.message}`);
-      throw error;
+    let schemaMigrations = [];
+    let hydrationHistoryMigrations = [];
+    if (process.env.NODE_ENV !== 'production' && dbConfig.database === 'fitmaster') {
+      schemaMigrations = await migrateMealItemSchema(testPool);
+      try {
+        hydrationHistoryMigrations = await migrateHydrationHistorySchema(testPool);
+      } catch (error) {
+        console.error(`[DB Migration Error] nutrition_goals_history: ${safeDatabaseError(error)}`);
+        throw error;
+      }
+    } else {
+      console.log('[DB Migration]: skipped (automatic migrations are limited to non-production fitmaster staging).');
     }
     mysqlPool = testPool;
     activeDriver = 'mysql';
 
-    console.log('[Database Connection]: SUCCESS (MySQL 8.0+)');
+    console.log('[Database Connection]: SUCCESS (MySQL/TiDB TLS verified)');
     if (schemaMigrations.length > 0) {
       console.log(`[DB Migration]: ${schemaMigrations.join('; ')}`);
     }
@@ -503,10 +531,13 @@ async function testConnection() {
       await testPool.end().catch(() => {});
     }
     if (process.env.NODE_ENV === 'production') {
-      throw new Error(`MySQL connection failed; SQLite fallback is disabled in production (${error.code || 'connection error'}).`);
+      throw new Error(`MySQL connection failed; SQLite fallback is disabled in production (${safeDatabaseError(error)}).`);
+    }
+    if (isRemoteDatabaseConfigured()) {
+      throw new Error(`Remote MySQL/TiDB connection failed; SQLite fallback is disabled for configured remote databases (${safeDatabaseError(error)}).`);
     }
 
-    console.warn(`[MySQL Connection]: ${error.code || error.message}; using SQLite for non-production development.`);
+    console.warn(`[MySQL Connection]: ${safeDatabaseError(error)}; using SQLite for non-production development.`);
     activeDriver = 'sqlite';
     initSqlite();
 

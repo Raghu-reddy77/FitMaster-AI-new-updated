@@ -34,6 +34,10 @@ async function getUserGoals(userId, date) {
     );
     goal = historicalGoals[0] || null;
   }
+  if (!goal) {
+    return null;
+  }
+
   return {
     ...goal,
     disclaimer: 'Note: These calculations are estimates based on scientific formulas (Mifflin-St Jeor) and are not medical prescriptions. Individual metabolic needs may vary.'

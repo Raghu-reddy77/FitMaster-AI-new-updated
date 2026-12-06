@@ -7,6 +7,18 @@ const db = require('../config/database');
 const { getFoodById, scaleNutrition } = require('./food.service');
 const { getCustomFoodById } = require('./customFood.service');
 
+const MAX_MEAL_SAVE_RETRIES = 5;
+
+function isRetryableMealWriteConflict(error) {
+  return ['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT', 'ER_TIDB_WRITE_CONFLICT'].includes(error?.code) ||
+    [1205, 1213, 9007].includes(Number(error?.errno)) ||
+    /\[kv:9007\]\s*Write conflict/i.test(error?.message || '');
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
 /**
  * Retrieve all logged meals and items for a specific user and date
  * @param {number} userId
@@ -147,59 +159,60 @@ async function logMeal(userId, mealData) {
     throw error;
   }
 
-  const connection = await db.getConnection();
+  for (let attempt = 0; ; attempt += 1) {
+    const connection = await db.getConnection();
 
-  try {
-    await connection.beginTransaction();
+    try {
+      await connection.beginTransaction();
 
-    // 1. Calculate scaled nutrition for each item
-    let totalCalories = 0;
-    let totalProtein = 0;
-    let totalCarbs = 0;
-    let totalFat = 0;
-    let totalFibre = 0;
+      // 1. Calculate scaled nutrition for each item
+      let totalCalories = 0;
+      let totalProtein = 0;
+      let totalCarbs = 0;
+      let totalFat = 0;
+      let totalFibre = 0;
 
-    const computedItems = [];
-    for (const itm of items) {
-      let scaled;
+      const computedItems = [];
+      for (const itm of items) {
+        let scaled;
 
-      if (itm.custom_food_id) {
-        // Custom food — look up from custom_foods, ownership-verified
-        const customFood = await getCustomFoodById(userId, itm.custom_food_id);
-        const grams = parseFloat(itm.quantity_grams);
-        const mult = grams / 100;
-        scaled = {
-          food_id: null,
-          custom_food_id: customFood.custom_food_id,
-          food_name: customFood.food_name,
-          quantity_grams: grams,
-          calories: Number((customFood.calories_per_100g * mult).toFixed(2)),
-          protein:  Number((customFood.protein_per_100g  * mult).toFixed(2)),
-          carbs:    Number((customFood.carbs_per_100g    * mult).toFixed(2)),
-          fat:      Number((customFood.fat_per_100g      * mult).toFixed(2)),
-          fibre:    Number((customFood.fibre_per_100g    * mult).toFixed(2))
-        };
-      } else {
-        // Regular food from foods table
-        const food = await getFoodById(itm.food_id);
-        scaled = scaleNutrition(food, parseFloat(itm.quantity_grams));
-        scaled.custom_food_id = null;
+        if (itm.custom_food_id) {
+          // Custom food — look up from custom_foods, ownership-verified
+          const customFood = await getCustomFoodById(userId, itm.custom_food_id);
+          const grams = parseFloat(itm.quantity_grams);
+          const mult = grams / 100;
+          scaled = {
+            food_id: null,
+            custom_food_id: customFood.custom_food_id,
+            food_name: customFood.food_name,
+            quantity_grams: grams,
+            calories: Number((customFood.calories_per_100g * mult).toFixed(2)),
+            protein:  Number((customFood.protein_per_100g  * mult).toFixed(2)),
+            carbs:    Number((customFood.carbs_per_100g    * mult).toFixed(2)),
+            fat:      Number((customFood.fat_per_100g      * mult).toFixed(2)),
+            fibre:    Number((customFood.fibre_per_100g    * mult).toFixed(2))
+          };
+        } else {
+          // Regular food from foods table
+          const food = await getFoodById(itm.food_id);
+          scaled = scaleNutrition(food, parseFloat(itm.quantity_grams));
+          scaled.custom_food_id = null;
+        }
+
+        totalCalories += scaled.calories;
+        totalProtein  += scaled.protein;
+        totalCarbs    += scaled.carbs;
+        totalFat      += scaled.fat;
+        totalFibre    += scaled.fibre;
+
+        computedItems.push(scaled);
       }
 
-      totalCalories += scaled.calories;
-      totalProtein  += scaled.protein;
-      totalCarbs    += scaled.carbs;
-      totalFat      += scaled.fat;
-      totalFibre    += scaled.fibre;
-
-      computedItems.push(scaled);
-    }
-
-    // 2. Atomically create or increment the category header
-    let mealId;
-    if (db.activeDriver === 'mysql') {
-      const [mealResult] = await connection.query(
-        `INSERT INTO meals
+      // 2. Atomically create or increment the category header
+      let mealId;
+      if (db.activeDriver === 'mysql') {
+        const [mealResult] = await connection.query(
+          `INSERT INTO meals
          (user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
@@ -209,49 +222,6 @@ async function logMeal(userId, mealData) {
            total_carbs = total_carbs + VALUES(total_carbs),
            total_fat = total_fat + VALUES(total_fat),
            total_fibre = total_fibre + VALUES(total_fibre)`,
-        [
-          userId,
-          targetDate,
-          meal_type,
-          Number(totalCalories.toFixed(2)),
-          Number(totalProtein.toFixed(2)),
-          Number(totalCarbs.toFixed(2)),
-          Number(totalFat.toFixed(2)),
-          Number(totalFibre.toFixed(2))
-        ]
-      );
-      mealId = mealResult.insertId;
-    } else {
-      const [existingRows] = await connection.query(
-        `SELECT meal_id FROM meals
-         WHERE user_id = ? AND meal_date = ? AND meal_type = ?
-         LIMIT 1`,
-        [userId, targetDate, meal_type]
-      );
-      if (existingRows.length > 0) {
-        mealId = existingRows[0].meal_id;
-        await connection.query(
-          `UPDATE meals SET
-             total_calories = total_calories + ?,
-             total_protein = total_protein + ?,
-             total_carbs = total_carbs + ?,
-             total_fat = total_fat + ?,
-             total_fibre = total_fibre + ?
-           WHERE meal_id = ? AND user_id = ?`,
-          [
-            Number(totalCalories.toFixed(2)),
-            Number(totalProtein.toFixed(2)),
-            Number(totalCarbs.toFixed(2)),
-            Number(totalFat.toFixed(2)),
-            Number(totalFibre.toFixed(2)),
-            mealId,
-            userId
-          ]
-        );
-      } else {
-        const [mealResult] = await connection.query(
-          `INSERT INTO meals (user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             userId,
             targetDate,
@@ -264,49 +234,99 @@ async function logMeal(userId, mealData) {
           ]
         );
         mealId = mealResult.insertId;
+      } else {
+        const [existingRows] = await connection.query(
+          `SELECT meal_id FROM meals
+         WHERE user_id = ? AND meal_date = ? AND meal_type = ?
+         LIMIT 1`,
+          [userId, targetDate, meal_type]
+        );
+        if (existingRows.length > 0) {
+          mealId = existingRows[0].meal_id;
+          await connection.query(
+            `UPDATE meals SET
+             total_calories = total_calories + ?,
+             total_protein = total_protein + ?,
+             total_carbs = total_carbs + ?,
+             total_fat = total_fat + ?,
+             total_fibre = total_fibre + ?
+           WHERE meal_id = ? AND user_id = ?`,
+            [
+              Number(totalCalories.toFixed(2)),
+              Number(totalProtein.toFixed(2)),
+              Number(totalCarbs.toFixed(2)),
+              Number(totalFat.toFixed(2)),
+              Number(totalFibre.toFixed(2)),
+              mealId,
+              userId
+            ]
+          );
+        } else {
+          const [mealResult] = await connection.query(
+            `INSERT INTO meals (user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              userId,
+              targetDate,
+              meal_type,
+              Number(totalCalories.toFixed(2)),
+              Number(totalProtein.toFixed(2)),
+              Number(totalCarbs.toFixed(2)),
+              Number(totalFat.toFixed(2)),
+              Number(totalFibre.toFixed(2))
+            ]
+          );
+          mealId = mealResult.insertId;
+        }
       }
-    }
 
-    // 3. Insert all meal items
-    for (const scaled of computedItems) {
-      await connection.query(
-        `INSERT INTO meal_items
+      // 3. Insert all meal items
+      for (const scaled of computedItems) {
+        await connection.query(
+          `INSERT INTO meal_items
          (meal_id, food_id, custom_food_id, historical_food_name, quantity_grams, calories, protein, carbs, fat, fibre)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          mealId,
-          scaled.food_id || null,
-          scaled.custom_food_id || null,
-          scaled.food_name,
-          scaled.quantity_grams,
-          scaled.calories,
-          scaled.protein,
-          scaled.carbs,
-          scaled.fat,
-          scaled.fibre
-        ]
-      );
+          [
+            mealId,
+            scaled.food_id || null,
+            scaled.custom_food_id || null,
+            scaled.food_name,
+            scaled.quantity_grams,
+            scaled.calories,
+            scaled.protein,
+            scaled.carbs,
+            scaled.fat,
+            scaled.fibre
+          ]
+        );
+      }
+
+      await connection.commit();
+
+      return {
+        meal_id: mealId,
+        user_id: userId,
+        meal_date: targetDate,
+        meal_type,
+        total_calories: Number(totalCalories.toFixed(2)),
+        total_protein: Number(totalProtein.toFixed(2)),
+        total_carbs: Number(totalCarbs.toFixed(2)),
+        total_fat: Number(totalFat.toFixed(2)),
+        total_fibre: Number(totalFibre.toFixed(2)),
+        items: computedItems
+      };
+    } catch (error) {
+      await connection.rollback();
+      if (!isRetryableMealWriteConflict(error) || attempt >= MAX_MEAL_SAVE_RETRIES) {
+        throw error;
+      }
+      const retryNumber = attempt + 1;
+      const backoffMs = Math.min(250, 25 * (2 ** attempt)) + Math.floor(Math.random() * 25);
+      console.warn(`[Meal Save Retry]: TiDB transaction conflict; retry ${retryNumber}/${MAX_MEAL_SAVE_RETRIES}.`);
+      await delay(backoffMs);
+    } finally {
+      connection.release();
     }
-
-    await connection.commit();
-
-    return {
-      meal_id: mealId,
-      user_id: userId,
-      meal_date: targetDate,
-      meal_type,
-      total_calories: Number(totalCalories.toFixed(2)),
-      total_protein: Number(totalProtein.toFixed(2)),
-      total_carbs: Number(totalCarbs.toFixed(2)),
-      total_fat: Number(totalFat.toFixed(2)),
-      total_fibre: Number(totalFibre.toFixed(2)),
-      items: computedItems
-    };
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
   }
 }
 

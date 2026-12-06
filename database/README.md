@@ -30,6 +30,20 @@ This directory contains the relational database schema, initial seed data, and a
 
 ## Setup Instructions
 
+### TiDB Cloud Staging
+
+For the staging database configured as `DB_NAME=fitmaster` in the project-root
+`.env`, run `cd backend && npm run db:init:staging`. The initializer requires the
+confirmed TiDB staging host, enforces TLS certificate verification, and checks
+`SELECT DATABASE()` before every statement. It uses only the `CREATE TABLE IF
+NOT EXISTS` statements from `schema.sql`; it skips that file's `CREATE DATABASE`
+and `USE fitmaster_ai` directives. It then runs the meal-item and hydration
+history migrations and verifies tables, indexes, and foreign keys. It does not
+run `seed.sql`, which contains destructive reset statements. Reference food
+records therefore need a separate, reviewed, non-destructive staging seed.
+Meal-save requests retry bounded transient TiDB write conflicts; exhausted
+conflicts are still returned as errors rather than treated as successful saves.
+
 ### Option A: Command-Line (macOS / Linux)
 ```bash
 # 1. Ensure MySQL server is running

@@ -113,3 +113,41 @@ test('profile save synchronizes targets and retains prior-date targets', async (
 
   await db.query('DELETE FROM users WHERE user_id = ?', [userId]);
 });
+
+test('weekly progress represents dates without historical goals as empty targets', async () => {
+  await db.testConnection();
+  const suffix = `${process.pid}-${Date.now()}`;
+  const inserted = await db.query(
+    'INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)',
+    ['Empty History Test', `empty-history-${suffix}@example.test`, 'test-hash']
+  );
+  const userId = inserted.insertId;
+  const profile = {
+    age: 30,
+    gender: 'other',
+    height_cm: 172,
+    weight_kg: 74,
+    activity_level: 'moderately_active',
+    fitness_goal: 'weight_maintenance'
+  };
+  const today = localDate();
+  const yesterdayDate = new Date();
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  const yesterday = localDate(yesterdayDate);
+
+  try {
+    await userService.updateUserProfile(userId, profile);
+    assert.equal(await nutritionService.getUserGoals(userId, yesterday), null);
+
+    const week = await progressService.getWeeklyProgress(userId, today, true);
+    assert.equal(week.length, 7);
+    const emptyDay = week.find((day) => day.day_date === yesterday);
+    assert.ok(emptyDay);
+    assert.equal(emptyDay.calories, 0);
+    assert.equal(emptyDay.water, 0);
+    assert.equal(emptyDay.has_water, false);
+    assert.equal(emptyDay.targets, null);
+  } finally {
+    await db.query('DELETE FROM users WHERE user_id = ?', [userId]);
+  }
+});

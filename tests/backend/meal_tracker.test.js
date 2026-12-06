@@ -249,3 +249,59 @@ test('meal service transaction persists repeated and custom foods with correct t
     }
   }
 });
+
+test('meal service retries a transient TiDB transaction write conflict without duplicating items', async () => {
+  await db.testConnection();
+  const suffix = `${process.pid}-${Date.now()}`;
+  const owner = await db.query(
+    'INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)',
+    ['Meal Retry Test Owner', `meal-retry-${suffix}@gmail.com`, 'test-hash']
+  );
+  const food = await db.query(
+    `INSERT INTO foods (food_name, category, calories_per_100g, protein_per_100g,
+      carbs_per_100g, fat_per_100g, fibre_per_100g, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ['Meal Retry Test Food', 'Test', 100, 10, 20, 5, 3, 'Test']
+  );
+  const originalGetConnection = db.getConnection;
+  let mealItemInsertAttempts = 0;
+
+  db.getConnection = async () => {
+    const connection = await originalGetConnection();
+    return {
+      beginTransaction: () => connection.beginTransaction(),
+      commit: () => connection.commit(),
+      rollback: () => connection.rollback(),
+      release: () => connection.release(),
+      query: async (sql, params) => {
+        if (/INSERT INTO meal_items/i.test(sql)) {
+          mealItemInsertAttempts += 1;
+          if (mealItemInsertAttempts === 1) {
+            const error = new Error('transaction aborted: [kv:9007]Write conflict');
+            error.errno = 9007;
+            throw error;
+          }
+        }
+        return connection.query(sql, params);
+      }
+    };
+  };
+
+  try {
+    await logMeal(owner.insertId, {
+      meal_date: '2025-01-04',
+      meal_type: 'dinner',
+      items: [{ food_id: food.insertId, quantity_grams: 100 }]
+    });
+
+    assert.equal(mealItemInsertAttempts, 2);
+    const saved = await getMealsByDate(owner.insertId, '2025-01-04');
+    assert.equal(saved.meals.length, 1);
+    assert.equal(saved.meals[0].items.length, 1);
+    assert.equal(saved.meals[0].total_calories, 100);
+  } finally {
+    db.getConnection = originalGetConnection;
+    await db.query('DELETE FROM users WHERE user_id = ?', [owner.insertId]);
+    await db.query('DELETE FROM foods WHERE food_id = ?', [food.insertId]);
+  }
+});

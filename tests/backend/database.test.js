@@ -16,8 +16,10 @@ test('Database Configuration Integrity', (t) => {
 
   // Validate configuration shape
   assert.ok(db.dbConfig, 'dbConfig must be exposed');
-  assert.strictEqual(db.dbConfig.database, 'fitmaster_ai', 'Database name must be fitmaster_ai');
+  assert.strictEqual(db.dbConfig.database, 'fitmaster', 'Staging database name must be fitmaster');
   assert.strictEqual(typeof db.dbConfig.port, 'number', 'Port must be a parsed number');
+  assert.strictEqual(db.dbConfig.ssl.minVersion, 'TLSv1.2', 'TiDB connections must require TLS 1.2 or newer');
+  assert.strictEqual(db.dbConfig.ssl.rejectUnauthorized, true, 'TiDB certificates must be verified');
   assert.strictEqual(db.dbConfig.decimalNumbers, true, 'decimalNumbers must be enabled for precise macro math');
   assert.strictEqual(db.dbConfig.dateStrings, true, 'dateStrings must be enabled for date stability');
 });

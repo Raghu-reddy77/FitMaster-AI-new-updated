@@ -48,6 +48,9 @@ const dbConfig = {
   dateStrings: true
 };
 
+function shouldRunProductionMigrations(nodeEnv, database, isRemote) {
+  return nodeEnv === 'production' || (database === 'fitmaster_ai' && isRemote);
+}
 
 let activeDriver = 'uninitialized';
 let mysqlPool = null;
@@ -503,7 +506,11 @@ async function testConnection() {
     let schemaMigrations = [];
     let hydrationHistoryMigrations = null;
     let historicalFoodNameMigration = null;
-    if (process.env.NODE_ENV === 'production') {
+    if (shouldRunProductionMigrations(
+      process.env.NODE_ENV,
+      dbConfig.database,
+      isRemoteDatabaseConfigured()
+    )) {
       if (dbConfig.database !== 'fitmaster_ai') {
         throw new Error('Production database must remain fitmaster_ai.');
       }
@@ -580,6 +587,7 @@ module.exports = {
   query,
   getConnection,
   testConnection,
+  shouldRunProductionMigrations,
   dbConfig,
   get activeDriver() {
     return activeDriver;

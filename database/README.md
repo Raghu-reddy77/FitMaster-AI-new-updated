@@ -33,9 +33,11 @@ This directory contains the relational database schema, initial seed data, and a
 ### Render production historical-food-name migration
 
 The production backend performs two targeted, idempotent migrations during
-startup, only when both the configured and selected database are exactly
-`fitmaster_ai`: it adds `meal_items.historical_food_name VARCHAR(255) NULL` if
-missing and creates/validates `nutrition_goals_history`. It verifies both
+startup, when the configured and selected database are exactly `fitmaster_ai`
+and the connection is remote (or `NODE_ENV=production`): it adds
+`meal_items.historical_food_name VARCHAR(255) NULL` if missing and
+creates/validates `nutrition_goals_history`. This prevents a missing
+`NODE_ENV` value from silently skipping production migrations. It verifies both
 schemas before the server starts. This production path does not run the broader
 meal-item migration, backfill rows, or modify existing meal records. Do not set
 or copy production database credentials into the local root `.env`.

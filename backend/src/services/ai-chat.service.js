@@ -1,7 +1,7 @@
 const { GoogleGenAI } = require('@google/genai');
 const { getUserProfile } = require('./user.service');
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
 const GEMINI_TIMEOUT_MS = Math.min(30000, Math.max(1000, Number(process.env.GEMINI_TIMEOUT_MS) || 15000));
 
 const SYSTEM_INSTRUCTION = `You are FitMaster AI, a specialized nutrition and fitness assistant.
@@ -69,32 +69,102 @@ function createGeminiClient(apiKey) {
   return new GoogleGenAI({ apiKey });
 }
 
-function createProviderError(cause) {
-  const providerStatus = Number(cause?.status ?? cause?.statusCode);
+function getGeminiApiError(cause) {
+  const directError = cause?.error ?? cause?.response?.data?.error ?? cause?.details?.error;
+  if (directError && typeof directError === 'object') return directError;
+
+  const message = typeof cause?.message === 'string' ? cause.message : '';
+  const jsonStart = message.indexOf('{');
+  const jsonEnd = message.lastIndexOf('}');
+  if (jsonStart === -1 || jsonEnd <= jsonStart) return null;
+
+  try {
+    const payload = JSON.parse(message.slice(jsonStart, jsonEnd + 1));
+    return payload?.error && typeof payload.error === 'object' ? payload.error : null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeProviderMessage(message) {
+  let sanitized = typeof message === 'string' ? message : 'Unknown Gemini SDK error';
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (apiKey) sanitized = sanitized.split(apiKey).join('[REDACTED]');
+
+  return sanitized
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]')
+    .replace(/((?:x-goog-api-key|api[_ -]?key|authorization|password|secret|token)\s*["']?\s*[:=]\s*["']?)[^"'\s,;}]+/gi, '$1[REDACTED]')
+    .replace(/([?&](?:key|api_key|access_token|token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .slice(0, 1000);
+}
+
+function getProviderErrorDetails(cause) {
+  const apiError = getGeminiApiError(cause);
+  const originalMessage = typeof cause?.message === 'string' ? cause.message : String(cause || 'Unknown Gemini SDK error');
+  const statusCandidates = [cause?.status, cause?.statusCode, cause?.response?.status, apiError?.code];
+  const httpStatus = statusCandidates
+    .map((value) => Number(value))
+    .find((value) => Number.isInteger(value) && value >= 100 && value <= 599) ?? null;
   const isTimeout = ['AbortError', 'TimeoutError'].includes(cause?.name)
     || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(cause?.code);
+  const errorIdentity = `${apiError?.status || ''} ${apiError?.message || ''} ${originalMessage} ${cause?.code || ''}`.toLowerCase();
+  let category = 'network';
 
-  if (isTimeout) {
-    const error = new Error('The nutrition assistant request timed out. Please try again.');
-    error.statusCode = 504;
-    return error;
+  if (isTimeout || httpStatus === 408 || httpStatus === 504) {
+    category = 'timeout';
+  } else if ([401, 403].includes(httpStatus) || /unauthenticated|permission_denied|invalid.{0,12}api.?key|authentication/.test(errorIdentity)) {
+    category = 'authentication';
+  } else if (httpStatus === 429 || /resource_exhausted|quota|rate.?limit/.test(errorIdentity)) {
+    category = 'quota';
+  } else if (httpStatus === 404 || /model.{0,30}(not found|unsupported|not available)|unsupported.{0,30}model|model_not_found|not_found/.test(errorIdentity)) {
+    category = 'model';
   }
 
-  if (providerStatus === 401 || providerStatus === 403) {
-    const error = new Error('The nutrition assistant could not authenticate with its provider. Please contact support.');
-    error.statusCode = 502;
-    return error;
-  }
+  return {
+    event: 'gemini_request_failed',
+    originalMessage: sanitizeProviderMessage(originalMessage),
+    httpStatus,
+    geminiApiErrorCode: apiError?.code ?? null,
+    geminiApiErrorStatus: apiError?.status ?? null,
+    model: GEMINI_MODEL,
+    category,
+    apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim())
+  };
+}
 
-  if (providerStatus === 429) {
-    const error = new Error('The nutrition assistant has reached its usage limit. Please try again later.');
-    error.statusCode = 503;
-    return error;
-  }
+function createProviderError(cause) {
+  const details = getProviderErrorDetails(cause);
+  console.error(JSON.stringify(details));
 
-  const error = new Error('The nutrition assistant is temporarily unavailable. Please try again.');
-  error.statusCode = 502;
+  const messages = {
+    authentication: 'The nutrition assistant could not authenticate with its provider. Please contact support.',
+    quota: 'The nutrition assistant has reached its usage limit. Please try again later.',
+    timeout: 'The nutrition assistant request timed out. Please try again.',
+    model: 'The nutrition assistant is temporarily unavailable. Please try again.',
+    network: 'The nutrition assistant is temporarily unavailable. Please try again.'
+  };
+  const statusCodes = {
+    authentication: 502,
+    quota: 503,
+    timeout: 504,
+    model: 502,
+    network: 502
+  };
+  const error = new Error(messages[details.category]);
+  error.statusCode = statusCodes[details.category];
   return error;
+}
+
+function getGeminiConfiguration() {
+  return {
+    apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    model: GEMINI_MODEL
+  };
+}
+
+function logGeminiConfiguration() {
+  console.info(JSON.stringify({ event: 'gemini_configuration', ...getGeminiConfiguration() }));
 }
 
 async function generateChatReply(userId, { message, history = [] }, clientFactory = createGeminiClient) {
@@ -145,5 +215,8 @@ module.exports = {
   normalizeChatHistory,
   createChatContents,
   createProviderError,
+  getProviderErrorDetails,
+  getGeminiConfiguration,
+  logGeminiConfiguration,
   GEMINI_MODEL
 };

@@ -123,7 +123,8 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
           }
           if (providerMode === 'invalid-key' || providerMode === 'quota') {
             const status = providerMode === 'invalid-key' ? 401 : 429;
-            return new Response(JSON.stringify({ error: { code: status, message: 'provider error' } }), {
+            const apiStatus = status === 401 ? 'UNAUTHENTICATED' : 'RESOURCE_EXHAUSTED';
+            return new Response(JSON.stringify({ error: { code: status, message: 'provider error', status: apiStatus } }), {
               status,
               headers: { 'Content-Type': 'application/json' }
             });
@@ -274,4 +275,83 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
     await new Promise((resolve) => server.close(resolve));
     await db.query('DELETE FROM users WHERE user_id IN (?, ?, ?)', [userId, otherUserId, rateUserId]);
   }
+});
+
+test('Gemini diagnostics classify SDK errors and redact credentials', () => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  const cases = [
+    {
+      cause: Object.assign(new Error(JSON.stringify({
+        error: { code: 401, message: `Invalid key ${apiKey}`, status: 'UNAUTHENTICATED' }
+      })), { status: 401 }),
+      category: 'authentication',
+      apiCode: 401,
+      apiStatus: 'UNAUTHENTICATED'
+    },
+    {
+      cause: Object.assign(new Error(JSON.stringify({
+        error: { code: 429, message: 'Quota exhausted', status: 'RESOURCE_EXHAUSTED' }
+      })), { status: 429 }),
+      category: 'quota',
+      apiCode: 429,
+      apiStatus: 'RESOURCE_EXHAUSTED'
+    },
+    {
+      cause: Object.assign(new Error(JSON.stringify({
+        error: { code: 404, message: 'Model not found', status: 'NOT_FOUND' }
+      })), { status: 404 }),
+      category: 'model',
+      apiCode: 404,
+      apiStatus: 'NOT_FOUND'
+    },
+    {
+      cause: Object.assign(new Error('request timeout'), { name: 'TimeoutError' }),
+      category: 'timeout',
+      apiCode: null,
+      apiStatus: null
+    },
+    {
+      cause: Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }),
+      category: 'network',
+      apiCode: null,
+      apiStatus: null
+    }
+  ];
+
+  const originalConsoleError = console.error;
+  const originalConsoleInfo = console.info;
+  let loggedDiagnostic;
+  let startupDiagnostic;
+  console.error = (line) => { loggedDiagnostic = JSON.parse(line); };
+  console.info = (line) => { startupDiagnostic = JSON.parse(line); };
+  try {
+    for (const { cause, category, apiCode, apiStatus } of cases) {
+      const details = aiChatService.getProviderErrorDetails(cause);
+      assert.equal(details.category, category);
+      assert.equal(details.geminiApiErrorCode, apiCode);
+      assert.equal(details.geminiApiErrorStatus, apiStatus);
+      assert.equal(details.model, GEMINI_MODEL);
+      assert.equal(details.apiKeyConfigured, true);
+    }
+    const urlCredential = aiChatService.getProviderErrorDetails(new Error('request failed at https://example.test/?key=not-for-logs'));
+    assert.doesNotMatch(urlCredential.originalMessage, /not-for-logs/);
+    aiChatService.createProviderError(cases[0].cause);
+    aiChatService.logGeminiConfiguration();
+  } finally {
+    console.error = originalConsoleError;
+    console.info = originalConsoleInfo;
+  }
+
+  assert.equal(loggedDiagnostic.event, 'gemini_request_failed');
+  assert.equal(loggedDiagnostic.category, 'authentication');
+  assert.equal(loggedDiagnostic.httpStatus, 401);
+  assert.equal(loggedDiagnostic.geminiApiErrorCode, 401);
+  assert.equal(loggedDiagnostic.geminiApiErrorStatus, 'UNAUTHENTICATED');
+  assert.equal(loggedDiagnostic.model, GEMINI_MODEL);
+  assert.equal(loggedDiagnostic.apiKeyConfigured, true);
+  assert.doesNotMatch(JSON.stringify(loggedDiagnostic), /test-gemini-key-not-real/);
+  assert.equal(startupDiagnostic.event, 'gemini_configuration');
+  assert.equal(startupDiagnostic.apiKeyConfigured, true);
+  assert.equal(startupDiagnostic.model, GEMINI_MODEL);
+  assert.doesNotMatch(JSON.stringify(startupDiagnostic), /test-gemini-key-not-real/);
 });

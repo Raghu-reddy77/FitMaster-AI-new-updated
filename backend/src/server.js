@@ -11,6 +11,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const app = require('./app');
 const database = require('./config/database');
 const { JWT_SECRET } = require('./config/jwt');
+const { logGeminiConfiguration } = require('./services/ai-chat.service');
 
 const PORT = Number(process.env.PORT) || 5000;
 
@@ -27,6 +28,7 @@ async function startServer() {
   console.log('==============================================');
   console.log('       FitMaster AI – Backend Server');
   console.log('==============================================');
+  logGeminiConfiguration();
 
   try {
     console.log('[System]: Checking database connection...');

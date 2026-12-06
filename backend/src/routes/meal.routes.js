@@ -36,5 +36,13 @@ router.post(
   mealController.logMeal
 );
 router.delete('/:id', param('id').isInt({ min: 1 }), validate, mealController.deleteMeal);
+router.put(
+  '/items/:id',
+  param('id').isInt({ min: 1 }),
+  body('quantity_grams').isFloat({ min: 1, max: 5000 }),
+  validate,
+  mealController.updateMealItem
+);
+router.delete('/items/:id', param('id').isInt({ min: 1 }), validate, mealController.deleteMealItem);
 
 module.exports = router;

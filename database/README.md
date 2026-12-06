@@ -25,6 +25,8 @@ This directory contains the relational database schema, initial seed data, and a
 9. `water_intake`: Timestamped hydration logs per user per day.
 10. `weight_history`: Historical weight measurements for tracking fitness progress over time.
 11. `ai_recommendations`: Audit log of AI recommendations generated, nutritional gaps detected, and rationales provided.
+12. `nutrition_goals_history`: Dated nutrition and hydration target snapshots for historical analytics.
+13. `custom_foods`: User-owned custom nutrition records used by meal tracking.
 
 ## Setup Instructions
 
@@ -38,11 +40,14 @@ mysql -u root -p < database/schema.sql
 mysql -u root -p fitmaster_ai < database/seed.sql
 ```
 
-On a legacy database, the backend checks `INFORMATION_SCHEMA` at startup and
-adds `meal_items.custom_food_id`, makes `food_id` nullable, and adds the custom
-food index/foreign key only when missing. These changes preserve existing meal
-rows. Production credentials must have the corresponding DDL permissions; a
-migration failure prevents the backend from starting in production.
+On a legacy database, the backend checks `INFORMATION_SCHEMA` at startup,
+creates `nutrition_goals_history` if it is missing, and adds the missing
+`meal_items.custom_food_id` column, nullable regular-food reference, indexes,
+and custom-food foreign key. Existing goal-history tables are validated before
+use; incompatible columns cause a logged startup failure rather than a
+destructive rebuild. These changes preserve existing records. Production
+credentials must have the corresponding DDL permissions; a migration failure
+prevents the backend from starting in production.
 
 ### Option B: Windows Command Prompt / PowerShell
 ```cmd
@@ -56,7 +61,7 @@ mysql -u root -p fitmaster_ai < database\seed.sql
 2. Go to **File -> Open SQL Script...** and select `database/schema.sql`.
 3. Click the **Execute (Lightning icon)** button.
 4. Open `database/seed.sql` and execute it.
-5. Refresh the Schemas panel; verify that `fitmaster_ai` and all 11 tables are populated.
+5. Refresh the Schemas panel; verify that `fitmaster_ai` and all 13 tables are populated.
 
 ---
 

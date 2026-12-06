@@ -41,3 +41,53 @@ test('progress history date formatting rejects impossible calendar dates', () =>
   assert.equal(context.formatHistoryDate('2026-02-30'), '—');
   assert.equal(context.formatHistoryDate(undefined), '—');
 });
+
+test('hydration analytics uses API intake and historical goal snapshots', async () => {
+  const requestedUrls = [];
+  context.api = {
+    async get(url) {
+      requestedUrls.push(url);
+      return {
+        data: [
+          {
+            day_date: '2026-12-01',
+            water: 1800,
+            has_water: true,
+            targets: { water_ml: 1800 }
+          },
+          {
+            day_date: '2026-12-02',
+            water: 0,
+            has_water: false,
+            targets: { water_ml: 2400 }
+          }
+        ]
+      };
+    }
+  };
+
+  await context.buildWeeklyNutritionData();
+  const rows = JSON.parse(vm.runInContext('JSON.stringify(weeklyWaterData)', context));
+  assert.match(requestedUrls[0], /^\/progress\/weekly\?end_date=\d{4}-\d{2}-\d{2}&include_empty_days=true$/);
+  assert.deepEqual(rows.map((row) => [row.consumed, row.target]), [[1800, 1800], [0, 2400]]);
+  assert.equal(context.calculateHydrationFulfillmentRate(rows), 50);
+  assert.equal(context.calculateHydrationFulfillmentRate([]), null);
+
+  context.api.get = async () => ({ data: [] });
+  await context.buildWeeklyNutritionData();
+  assert.deepEqual(
+    JSON.parse(vm.runInContext('JSON.stringify(weeklyWaterData)', context)),
+    []
+  );
+
+  let emptyMessage = '';
+  context.document.getElementById = (id) => id === 'interactiveChartCanvas'
+    ? {
+      width: 400,
+      height: 300,
+      getContext: () => ({ fillText: (message) => { emptyMessage = message; } })
+    }
+    : null;
+  vm.runInContext('activeTab = "water"; renderActiveChart();', context);
+  assert.equal(emptyMessage, 'No hydration history recorded yet.');
+});

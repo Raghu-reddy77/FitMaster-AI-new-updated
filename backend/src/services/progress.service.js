@@ -8,6 +8,12 @@ const db = require('../config/database');
 const { getUserGoals } = require('./nutrition.service');
 const { getWaterByDate } = require('./water.service');
 
+function offsetDate(dateString, days) {
+  const date = new Date(`${dateString}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 /**
  * Get unified daily progress metrics
  * @param {number} userId
@@ -87,13 +93,9 @@ async function getDailyProgress(userId, date) {
  * @param {number} userId
  * @param {string} endDate
  */
-async function getWeeklyProgress(userId, endDate) {
+async function getWeeklyProgress(userId, endDate, includeEmptyDays = false) {
   const targetEnd = endDate || new Date().toISOString().split('T')[0];
-  const endDateObj = new Date(targetEnd);
-
-  const startDateObj = new Date(endDateObj);
-  startDateObj.setDate(startDateObj.getDate() - 6);
-  const startDate = startDateObj.toISOString().split('T')[0];
+  const startDate = offsetDate(targetEnd, -6);
 
   const mealRows = await db.query(
     `SELECT meal_date, 
@@ -121,9 +123,11 @@ async function getWeeklyProgress(userId, endDate) {
   const waterMap = new Map();
   waterRows.forEach((r) => waterMap.set(r.intake_date, r.water));
 
-  const recordedDates = [...new Set([...mealMap.keys(), ...waterMap.keys()])]
-    .filter((date) => date >= startDate && date <= targetEnd)
-    .sort();
+  const recordedDates = includeEmptyDays
+    ? Array.from({ length: 7 }, (_, index) => offsetDate(startDate, index))
+    : [...new Set([...mealMap.keys(), ...waterMap.keys()])]
+      .filter((date) => date >= startDate && date <= targetEnd)
+      .sort();
 
   return Promise.all(recordedDates.map(async (day_date) => {
     const m = mealMap.get(day_date) || {};
@@ -155,10 +159,7 @@ async function getWeeklyProgress(userId, endDate) {
  */
 async function getMonthlyProgress(userId, endDate) {
   const targetEnd = endDate || new Date().toISOString().split('T')[0];
-  const endDateObj = new Date(targetEnd);
-  const startDateObj = new Date(endDateObj);
-  startDateObj.setDate(startDateObj.getDate() - 30);
-  const startDate = startDateObj.toISOString().split('T')[0];
+  const startDate = offsetDate(targetEnd, -30);
 
   const rows = await db.query(
     `SELECT 

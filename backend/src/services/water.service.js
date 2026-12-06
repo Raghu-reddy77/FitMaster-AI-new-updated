@@ -5,6 +5,7 @@
 
 const db = require('../config/database');
 const { saveWaterTarget } = require('./goal-history.service');
+const { getUserGoals } = require('./nutrition.service');
 
 /**
  * Get hydration status for a given date
@@ -15,11 +16,8 @@ async function getWaterByDate(userId, date) {
   const targetDate = date || new Date().toISOString().split('T')[0];
 
   // Retrieve user hydration goal
-  const goals = await db.query(
-    'SELECT water_ml FROM nutrition_goals WHERE user_id = ?',
-    [userId]
-  );
-  const targetWater = goals[0]?.water_ml ? Number(goals[0].water_ml) : 2500;
+  const goals = await getUserGoals(userId, targetDate);
+  const targetWater = goals?.water_ml ? Number(goals.water_ml) : 2500;
 
   // Retrieve logs for this date
   const logs = await db.query(

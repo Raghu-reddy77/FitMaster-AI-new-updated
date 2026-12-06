@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS meals (
     total_fibre DECIMAL(8,2) NOT NULL DEFAULT 0.00,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_meals_user_date (user_id, meal_date),
+    CONSTRAINT uq_meals_user_date_type UNIQUE (user_id, meal_date, meal_type),
     CONSTRAINT fk_meals_user
         FOREIGN KEY (user_id) REFERENCES users(user_id)
         ON DELETE CASCADE
@@ -155,6 +156,7 @@ CREATE TABLE IF NOT EXISTS meal_items (
     meal_id INT NOT NULL,
     food_id INT NULL,
     custom_food_id INT NULL,
+    historical_food_name VARCHAR(255) NULL,
     quantity_grams DECIMAL(8,2) NOT NULL,
     calories DECIMAL(8,2) NOT NULL,
     protein DECIMAL(8,2) NOT NULL,

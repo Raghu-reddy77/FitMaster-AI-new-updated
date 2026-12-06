@@ -42,7 +42,8 @@ test('API guards production database fallback, validates writes, and isolates us
   );
   const userId = firstUser.insertId;
   const otherUserId = secondUser.insertId;
-  const date = '2026-05-01';
+  const now = new Date();
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   let server;
 
   try {

@@ -7,6 +7,7 @@
 const path = require('path');
 const fs = require('fs');
 const { migrateMealItemSchema } = require('./mealItemSchemaMigration');
+const { migrateHydrationHistorySchema } = require('./hydrationHistorySchemaMigration');
 require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
@@ -111,6 +112,7 @@ function initSqlite() {
       total_fat REAL NOT NULL DEFAULT 0.0,
       total_fibre REAL NOT NULL DEFAULT 0.0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (user_id, meal_date, meal_type),
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
 
@@ -119,6 +121,7 @@ function initSqlite() {
       meal_id INTEGER NOT NULL,
       food_id INTEGER,
       custom_food_id INTEGER,
+      historical_food_name TEXT,
       quantity_grams REAL NOT NULL,
       calories REAL NOT NULL,
       protein REAL NOT NULL,
@@ -212,6 +215,10 @@ function initSqlite() {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
     );
+    CREATE INDEX IF NOT EXISTS idx_goals_history_user
+      ON nutrition_goals_history(user_id);
+    CREATE INDEX IF NOT EXISTS idx_water_user_date
+      ON water_intake(user_id, intake_date);
     CREATE TABLE IF NOT EXISTS custom_foods (
       custom_food_id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
@@ -238,6 +245,11 @@ function initSqlite() {
   } catch (e) {
     // Column already exists — ignore
   }
+  try {
+    sqliteDb.exec('ALTER TABLE meal_items ADD COLUMN historical_food_name TEXT');
+  } catch (e) {
+    // Column already exists — ignore
+  }
   // Ensure food_id is nullable (migration for existing DBs with NOT NULL constraint)
   try {
     const colInfo = sqliteDb.prepare("PRAGMA table_info(meal_items)").all();
@@ -252,6 +264,7 @@ function initSqlite() {
           meal_id INTEGER NOT NULL,
           food_id INTEGER,
           custom_food_id INTEGER,
+          historical_food_name TEXT,
           quantity_grams REAL NOT NULL,
           calories REAL NOT NULL,
           protein REAL NOT NULL,
@@ -262,9 +275,9 @@ function initSqlite() {
           FOREIGN KEY (meal_id) REFERENCES meals(meal_id) ON DELETE CASCADE
         )
       `);
-      const ins = sqliteDb.prepare('INSERT INTO meal_items (meal_item_id,meal_id,food_id,custom_food_id,quantity_grams,calories,protein,carbs,fat,fibre,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+      const ins = sqliteDb.prepare('INSERT INTO meal_items (meal_item_id,meal_id,food_id,custom_food_id,historical_food_name,quantity_grams,calories,protein,carbs,fat,fibre,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
       for (const row of existing) {
-        ins.run(row.meal_item_id,row.meal_id,row.food_id||null,row.custom_food_id||null,row.quantity_grams,row.calories,row.protein,row.carbs,row.fat,row.fibre,row.created_at);
+        ins.run(row.meal_item_id,row.meal_id,row.food_id||null,row.custom_food_id||null,row.historical_food_name||null,row.quantity_grams,row.calories,row.protein,row.carbs,row.fat,row.fibre,row.created_at);
       }
       sqliteDb.exec('DROP TABLE meal_items_old');
       console.log('[DB Migration]: meal_items rebuilt — food_id now nullable, custom_food_id added.');
@@ -464,6 +477,13 @@ async function testConnection() {
     conn.release();
 
     const schemaMigrations = await migrateMealItemSchema(testPool);
+    let hydrationHistoryMigrations;
+    try {
+      hydrationHistoryMigrations = await migrateHydrationHistorySchema(testPool);
+    } catch (error) {
+      console.error(`[DB Migration Error] nutrition_goals_history: ${error.message}`);
+      throw error;
+    }
     mysqlPool = testPool;
     activeDriver = 'mysql';
 
@@ -471,6 +491,9 @@ async function testConnection() {
     if (schemaMigrations.length > 0) {
       console.log(`[DB Migration]: ${schemaMigrations.join('; ')}`);
     }
+    console.log(`[DB Migration]: nutrition_goals_history ${hydrationHistoryMigrations.length
+      ? hydrationHistoryMigrations.join('; ')
+      : 'verified; no changes required'}`);
     console.log(`  MySQL Version  : ${rows[0]?.mysql_version || '8.x'}`);
     console.log(`  Active Database: ${rows[0]?.current_db || dbConfig.database}`);
     console.log(`  Host / Port    : ${dbConfig.host}:${dbConfig.port}`);

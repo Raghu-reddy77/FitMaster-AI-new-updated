@@ -33,8 +33,35 @@ async function deleteMeal(req, res, next) {
   }
 }
 
+async function updateMealItem(req, res, next) {
+  try {
+    const result = await mealService.updateMealItem(
+      req.user.userId,
+      parseInt(req.params.id, 10),
+      req.body.quantity_grams
+    );
+    return sendSuccess(res, 200, 'Meal item quantity updated.', result);
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function deleteMealItem(req, res, next) {
+  try {
+    const result = await mealService.deleteMealItem(
+      req.user.userId,
+      parseInt(req.params.id, 10)
+    );
+    return sendSuccess(res, 200, 'Meal item deleted.', result);
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   getMeals,
   logMeal,
-  deleteMeal
+  deleteMeal,
+  updateMealItem,
+  deleteMealItem
 };

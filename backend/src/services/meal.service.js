@@ -44,9 +44,11 @@ async function getMealsByDate(userId, date) {
 
   // Regular food items (food_id NOT NULL)
   const regularItems = await db.query(
-    `SELECT mi.meal_item_id, mi.meal_id, mi.food_id, mi.custom_food_id, mi.quantity_grams,
+    `SELECT mi.meal_item_id, mi.meal_id, mi.food_id, mi.custom_food_id,
+            COALESCE(mi.historical_food_name, f.food_name) AS food_name,
+            mi.quantity_grams,
             mi.calories, mi.protein, mi.carbs, mi.fat, mi.fibre,
-            f.food_name, f.category, f.serving_size, f.source
+            f.category, f.serving_size, f.source
      FROM meal_items mi
      JOIN foods f ON mi.food_id = f.food_id
      WHERE mi.meal_id IN (${placeholders}) AND mi.food_id IS NOT NULL`,
@@ -55,9 +57,11 @@ async function getMealsByDate(userId, date) {
 
   // Custom food items (custom_food_id NOT NULL, food_id NULL)
   const customItems = await db.query(
-    `SELECT mi.meal_item_id, mi.meal_id, mi.food_id, mi.custom_food_id, mi.quantity_grams,
+    `SELECT mi.meal_item_id, mi.meal_id, mi.food_id, mi.custom_food_id,
+            COALESCE(mi.historical_food_name, cf.food_name) AS food_name,
+            mi.quantity_grams,
             mi.calories, mi.protein, mi.carbs, mi.fat, mi.fibre,
-            cf.food_name, 'Custom' AS category, cf.serving_size, 'Custom Food' AS source
+            'Custom' AS category, cf.serving_size, 'Custom Food' AS source
      FROM meal_items mi
      JOIN custom_foods cf ON mi.custom_food_id = cf.custom_food_id
      WHERE mi.meal_id IN (${placeholders}) AND mi.food_id IS NULL`,
@@ -79,18 +83,41 @@ async function getMealsByDate(userId, date) {
   let dayFat = 0;
   let dayFibre = 0;
 
-  const populatedMeals = meals.map((meal) => {
+  const mealsByType = new Map();
+  for (const meal of meals) {
+    const existing = mealsByType.get(meal.meal_type);
+    const itemList = itemsByMealId[meal.meal_id] || [];
+    if (existing) {
+      existing.items.push(...itemList);
+      existing.total_calories = Number(existing.total_calories) + Number(meal.total_calories || 0);
+      existing.total_protein = Number(existing.total_protein) + Number(meal.total_protein || 0);
+      existing.total_carbs = Number(existing.total_carbs) + Number(meal.total_carbs || 0);
+      existing.total_fat = Number(existing.total_fat) + Number(meal.total_fat || 0);
+      existing.total_fibre = Number(existing.total_fibre) + Number(meal.total_fibre || 0);
+    } else {
+      mealsByType.set(meal.meal_type, {
+        ...meal,
+        items: [...itemList]
+      });
+    }
+  }
+  const populatedMeals = [...mealsByType.values()];
+
+  for (const meal of populatedMeals) {
+    meal.total_calories = Number(meal.total_calories.toFixed ? meal.total_calories.toFixed(2) : meal.total_calories);
+    meal.total_protein = Number(meal.total_protein.toFixed ? meal.total_protein.toFixed(2) : meal.total_protein);
+    meal.total_carbs = Number(meal.total_carbs.toFixed ? meal.total_carbs.toFixed(2) : meal.total_carbs);
+    meal.total_fat = Number(meal.total_fat.toFixed ? meal.total_fat.toFixed(2) : meal.total_fat);
+    meal.total_fibre = Number(meal.total_fibre.toFixed ? meal.total_fibre.toFixed(2) : meal.total_fibre);
+  }
+
+  for (const meal of meals) {
     dayCalories += Number(meal.total_calories || 0);
     dayProtein += Number(meal.total_protein || 0);
     dayCarbs += Number(meal.total_carbs || 0);
     dayFat += Number(meal.total_fat || 0);
     dayFibre += Number(meal.total_fibre || 0);
-
-    return {
-      ...meal,
-      items: itemsByMealId[meal.meal_id] || []
-    };
-  });
+  }
 
   return {
     date: targetDate,
@@ -168,33 +195,89 @@ async function logMeal(userId, mealData) {
       computedItems.push(scaled);
     }
 
-    // 2. Insert meal header
-    const [mealResult] = await connection.query(
-      `INSERT INTO meals (user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        userId,
-        targetDate,
-        meal_type,
-        Number(totalCalories.toFixed(2)),
-        Number(totalProtein.toFixed(2)),
-        Number(totalCarbs.toFixed(2)),
-        Number(totalFat.toFixed(2)),
-        Number(totalFibre.toFixed(2))
-      ]
-    );
-
-    const mealId = mealResult.insertId;
+    // 2. Atomically create or increment the category header
+    let mealId;
+    if (db.activeDriver === 'mysql') {
+      const [mealResult] = await connection.query(
+        `INSERT INTO meals
+         (user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           meal_id = LAST_INSERT_ID(meal_id),
+           total_calories = total_calories + VALUES(total_calories),
+           total_protein = total_protein + VALUES(total_protein),
+           total_carbs = total_carbs + VALUES(total_carbs),
+           total_fat = total_fat + VALUES(total_fat),
+           total_fibre = total_fibre + VALUES(total_fibre)`,
+        [
+          userId,
+          targetDate,
+          meal_type,
+          Number(totalCalories.toFixed(2)),
+          Number(totalProtein.toFixed(2)),
+          Number(totalCarbs.toFixed(2)),
+          Number(totalFat.toFixed(2)),
+          Number(totalFibre.toFixed(2))
+        ]
+      );
+      mealId = mealResult.insertId;
+    } else {
+      const [existingRows] = await connection.query(
+        `SELECT meal_id FROM meals
+         WHERE user_id = ? AND meal_date = ? AND meal_type = ?
+         LIMIT 1`,
+        [userId, targetDate, meal_type]
+      );
+      if (existingRows.length > 0) {
+        mealId = existingRows[0].meal_id;
+        await connection.query(
+          `UPDATE meals SET
+             total_calories = total_calories + ?,
+             total_protein = total_protein + ?,
+             total_carbs = total_carbs + ?,
+             total_fat = total_fat + ?,
+             total_fibre = total_fibre + ?
+           WHERE meal_id = ? AND user_id = ?`,
+          [
+            Number(totalCalories.toFixed(2)),
+            Number(totalProtein.toFixed(2)),
+            Number(totalCarbs.toFixed(2)),
+            Number(totalFat.toFixed(2)),
+            Number(totalFibre.toFixed(2)),
+            mealId,
+            userId
+          ]
+        );
+      } else {
+        const [mealResult] = await connection.query(
+          `INSERT INTO meals (user_id, meal_date, meal_type, total_calories, total_protein, total_carbs, total_fat, total_fibre)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            userId,
+            targetDate,
+            meal_type,
+            Number(totalCalories.toFixed(2)),
+            Number(totalProtein.toFixed(2)),
+            Number(totalCarbs.toFixed(2)),
+            Number(totalFat.toFixed(2)),
+            Number(totalFibre.toFixed(2))
+          ]
+        );
+        mealId = mealResult.insertId;
+      }
+    }
 
     // 3. Insert all meal items
     for (const scaled of computedItems) {
       await connection.query(
-        `INSERT INTO meal_items (meal_id, food_id, custom_food_id, quantity_grams, calories, protein, carbs, fat, fibre)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO meal_items
+         (meal_id, food_id, custom_food_id, historical_food_name, quantity_grams, calories, protein, carbs, fat, fibre)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           mealId,
           scaled.food_id || null,
           scaled.custom_food_id || null,
+          scaled.food_name,
           scaled.quantity_grams,
           scaled.calories,
           scaled.protein,
@@ -247,8 +330,158 @@ async function deleteMeal(userId, mealId) {
   return { message: 'Meal entry successfully deleted.' };
 }
 
+async function updateMealItem(userId, mealItemId, quantityGrams) {
+  const grams = Number(quantityGrams);
+  if (!Number.isFinite(grams) || grams < 1 || grams > 5000) {
+    const error = new Error('Food quantity must be between 1 and 5000 grams.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  let mealDate;
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      `SELECT mi.meal_item_id, mi.meal_id, mi.food_id, mi.custom_food_id,
+              m.meal_date,
+              mi.quantity_grams,
+              f.calories_per_100g AS regular_calories,
+              f.protein_per_100g AS regular_protein,
+              f.carbs_per_100g AS regular_carbs,
+              f.fat_per_100g AS regular_fat,
+              f.fibre_per_100g AS regular_fibre,
+              cf.calories_per_100g AS custom_calories,
+              cf.protein_per_100g AS custom_protein,
+              cf.carbs_per_100g AS custom_carbs,
+              cf.fat_per_100g AS custom_fat,
+              cf.fibre_per_100g AS custom_fibre
+       FROM meal_items mi
+       JOIN meals m ON m.meal_id = mi.meal_id
+       LEFT JOIN foods f ON f.food_id = mi.food_id
+       LEFT JOIN custom_foods cf ON cf.custom_food_id = mi.custom_food_id
+       WHERE mi.meal_item_id = ? AND m.user_id = ?
+       LIMIT 1`,
+      [mealItemId, userId]
+    );
+    if (rows.length === 0) {
+      const error = new Error('Meal item not found or unauthorized.');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const item = rows[0];
+    mealDate = item.meal_date;
+    const multiplier = grams / 100;
+    const caloriesPer100 = item.food_id
+      ? Number(item.regular_calories)
+      : Number(item.custom_calories);
+    const proteinPer100 = item.food_id
+      ? Number(item.regular_protein)
+      : Number(item.custom_protein);
+    const carbsPer100 = item.food_id
+      ? Number(item.regular_carbs)
+      : Number(item.custom_carbs);
+    const fatPer100 = item.food_id
+      ? Number(item.regular_fat)
+      : Number(item.custom_fat);
+    const fibrePer100 = item.food_id
+      ? Number(item.regular_fibre)
+      : Number(item.custom_fibre);
+
+    const calories = Number((caloriesPer100 * multiplier).toFixed(2));
+    const protein = Number((proteinPer100 * multiplier).toFixed(2));
+    const carbs = Number((carbsPer100 * multiplier).toFixed(2));
+    const fat = Number((fatPer100 * multiplier).toFixed(2));
+    const fibre = Number((fibrePer100 * multiplier).toFixed(2));
+
+    await connection.query(
+      `UPDATE meal_items
+       SET quantity_grams = ?, calories = ?, protein = ?, carbs = ?, fat = ?, fibre = ?
+       WHERE meal_item_id = ?`,
+      [grams, calories, protein, carbs, fat, fibre, mealItemId]
+    );
+    await recalculateMealTotals(connection, item.meal_id);
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  return getMealsByDate(userId, mealDate);
+}
+
+async function deleteMealItem(userId, mealItemId) {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      `SELECT mi.meal_item_id, mi.meal_id
+       FROM meal_items mi
+       JOIN meals m ON m.meal_id = mi.meal_id
+       WHERE mi.meal_item_id = ? AND m.user_id = ?
+       LIMIT 1`,
+      [mealItemId, userId]
+    );
+    if (rows.length === 0) {
+      const error = new Error('Meal item not found or unauthorized.');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const mealId = rows[0].meal_id;
+    await connection.query('DELETE FROM meal_items WHERE meal_item_id = ?', [mealItemId]);
+    const [remaining] = await connection.query(
+      'SELECT COUNT(*) AS item_count FROM meal_items WHERE meal_id = ?',
+      [mealId]
+    );
+    if (Number(remaining[0].item_count) === 0) {
+      await connection.query('DELETE FROM meals WHERE meal_id = ? AND user_id = ?', [mealId, userId]);
+    } else {
+      await recalculateMealTotals(connection, mealId);
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  return { message: 'Meal item deleted successfully.' };
+}
+
+async function recalculateMealTotals(connection, mealId) {
+  const [totalsRows] = await connection.query(
+    `SELECT COALESCE(SUM(calories), 0) AS calories,
+            COALESCE(SUM(protein), 0) AS protein,
+            COALESCE(SUM(carbs), 0) AS carbs,
+            COALESCE(SUM(fat), 0) AS fat,
+            COALESCE(SUM(fibre), 0) AS fibre
+     FROM meal_items WHERE meal_id = ?`,
+    [mealId]
+  );
+  const totals = totalsRows[0];
+  await connection.query(
+    `UPDATE meals SET total_calories = ?, total_protein = ?, total_carbs = ?, total_fat = ?, total_fibre = ?
+     WHERE meal_id = ?`,
+    [
+      Number(totals.calories),
+      Number(totals.protein),
+      Number(totals.carbs),
+      Number(totals.fat),
+      Number(totals.fibre),
+      mealId
+    ]
+  );
+}
+
 module.exports = {
   getMealsByDate,
   logMeal,
-  deleteMeal
+  deleteMeal,
+  updateMealItem,
+  deleteMealItem
 };

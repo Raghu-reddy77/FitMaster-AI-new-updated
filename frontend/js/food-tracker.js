@@ -855,27 +855,12 @@ async function loadDailyTrackerData() {
       return;
     }
   } catch (err) {
-    if (!api.isNetworkError(err)) {
-      console.warn('API meals fetch failed:', err);
-      showToast('Meals Unavailable', err.message || 'Could not load meals for this date.', 'error');
-      return;
-    }
-    console.warn('API meals fetch failed, using local cache:', err);
+    console.warn('API meals fetch failed:', err);
+    showToast('Meals Unavailable', err.message || 'Could not load meals for this date.', 'error');
+    renderDailyBudgetAndMacros({ calories: 0, protein: 0, carbs: 0, fat: 0, fibre: 0 });
+    renderMealSlots([], false);
+    return;
   }
-
-  // Offline fallback
-  meals = JSON.parse(localStorage.getItem(`fitmaster_meals_${currentDate}`) || '[]');
-  let totalCal = 0, totalP = 0, totalC = 0, totalF = 0;
-  meals.forEach(m => {
-    (m.items || []).forEach(item => {
-      totalCal += Number(item.calories || 0);
-      totalP   += Number(item.protein  || 0);
-      totalC   += Number(item.carbs    || 0);
-      totalF   += Number(item.fat      || 0);
-    });
-  });
-  renderDailyBudgetAndMacros({ calories: totalCal, protein: totalP, carbs: totalC, fat: totalF });
-  renderMealSlots(meals, false);
 }
 
 function renderDailyBudgetAndMacros(totals) {
@@ -945,6 +930,9 @@ function renderMealSlots(meals, fromBackend = false) {
           </div>
           <div style="display:flex;align-items:center;gap:12px;">
             <div style="font-family:var(--font-heading);font-weight:700;color:var(--primary-light);font-size:15px;">${Math.round(item.calories || 0)} kcal</div>
+            ${fromBackend ? `<input type="number" min="1" max="5000" step="0.1" value="${item.quantity_grams}" aria-label="Edit ${item.food_name || item.name} quantity"
+              onchange="updateMealItemQuantity(${itemId}, this.value)"
+              style="width:72px;padding:5px 7px;border-radius:6px;border:1px solid var(--bg-card-border);background:var(--bg-card);color:#fff;">` : ''}
             <button onclick="deleteMealItem('${type}',${fromBackend ? mealId : "'"+( item.entry_id || idx)+"'"}, ${fromBackend ? (itemId || 'null') : 'null'}, ${fromBackend})"
               style="background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.3);color:#f87171;border-radius:6px;padding:4px 8px;font-size:13px;cursor:pointer;" title="Remove">✕</button>
           </div>
@@ -959,47 +947,28 @@ function renderMealSlots(meals, fromBackend = false) {
 
 // ─── Delete Meal Item ─────────────────────────────────────────────────────────
 window.deleteMealItem = async function(mealType, mealId, itemId, fromBackend) {
-  if (fromBackend && mealId) {
+  if (fromBackend && itemId) {
     try {
-      await api.delete(`/meals/${mealId}`);
+      await api.delete(`/meals/items/${itemId}`);
       showToast('Removed', 'Food item removed.', 'info');
     } catch (err) {
       showToast('Error', 'Could not remove item.', 'error');
       return;
     }
   } else {
-    // Local-only deletion
-    const entryId = mealId;
-    let meals = JSON.parse(localStorage.getItem(`fitmaster_meals_${currentDate}`) || '[]');
-    const meal = meals.find(m => m.meal_type === mealType);
-    if (meal && meal.items) {
-      meal.items = meal.items.filter((item, idx) => (item.entry_id || idx) != entryId);
-      meal.total_calories = meal.items.reduce((sum, i) => sum + (i.calories || 0), 0);
-      meal.total_protein  = meal.items.reduce((sum, i) => sum + (i.protein  || 0), 0);
-      meal.total_carbs    = meal.items.reduce((sum, i) => sum + (i.carbs    || 0), 0);
-      meal.total_fat      = meal.items.reduce((sum, i) => sum + (i.fat      || 0), 0);
-      localStorage.setItem(`fitmaster_meals_${currentDate}`, JSON.stringify(meals));
-    }
-    showToast('Removed', 'Food item removed.', 'info');
+    showToast('Error', 'This item cannot be removed from the server.', 'error');
+    return;
   }
   await loadDailyTrackerData();
 };
 
-// ─── Local Offline Fallback ───────────────────────────────────────────────────
-function saveFoodItemLocally(date, mealType, foodItem) {
-  let meals = JSON.parse(localStorage.getItem(`fitmaster_meals_${date}`) || '[]');
-  let meal = meals.find(m => m.meal_type === mealType);
-
-  if (!meal) {
-    meal = { meal_id: Date.now(), meal_type: mealType, items: [], total_calories: 0, total_protein: 0, total_carbs: 0, total_fat: 0 };
-    meals.push(meal);
+window.updateMealItemQuantity = async function(itemId, quantity) {
+  if (!itemId) return;
+  try {
+    await api.put(`/meals/items/${itemId}`, { quantity_grams: Number(quantity) });
+    showToast('Quantity Updated', 'Food quantity and totals updated.', 'success');
+  } catch (err) {
+    showToast('Update Failed', err.message || 'Could not update this food quantity.', 'error');
   }
-
-  foodItem.entry_id = Date.now() + Math.floor(Math.random() * 1000);
-  meal.items.push(foodItem);
-  meal.total_calories = meal.items.reduce((sum, i) => sum + (i.calories || 0), 0);
-  meal.total_protein  = meal.items.reduce((sum, i) => sum + (i.protein  || 0), 0);
-  meal.total_carbs    = meal.items.reduce((sum, i) => sum + (i.carbs    || 0), 0);
-  meal.total_fat      = meal.items.reduce((sum, i) => sum + (i.fat      || 0), 0);
-  localStorage.setItem(`fitmaster_meals_${date}`, JSON.stringify(meals));
-}
+  await loadDailyTrackerData();
+};

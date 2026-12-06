@@ -10,7 +10,7 @@ process.env.DB_HOST = '127.0.0.1';
 process.env.DB_PORT = '1';
 process.env.SQLITE_FILE = path.join(os.tmpdir(), `fitmaster-meal-tracker-${process.pid}.sqlite`);
 const db = require('../../backend/src/config/database');
-const { logMeal, getMealsByDate } = require('../../backend/src/services/meal.service');
+const { logMeal, getMealsByDate, updateMealItem, deleteMealItem } = require('../../backend/src/services/meal.service');
 const { createCustomFood, deleteCustomFood } = require('../../backend/src/services/customFood.service');
 
 global.window = global;
@@ -40,10 +40,28 @@ function createLegacySchemaPool() {
     statements,
     async query(sql) {
       statements.push(sql);
+      if (/SELECT mi\.meal_item_id[\s\S]*FROM meal_items mi/i.test(sql) ||
+          /WHERE mi\.historical_food_name IS NULL/i.test(sql)) {
+        return [[
+          { meal_item_id: 1, food_name: 'Legacy Regular Food' },
+          { meal_item_id: 2, food_name: 'Legacy Custom Food' }
+        ], []];
+      }
+      if (/GROUP BY user_id, meal_date, meal_type/i.test(sql)) {
+        return [[], []];
+      }
+      if (/FROM meals m[\s\S]*JOIN meals k/i.test(sql)) {
+        return [[], []];
+      }
       if (/INFORMATION_SCHEMA\.COLUMNS/i.test(sql)) {
         return [[...columns.values()], []];
       }
       if (/INFORMATION_SCHEMA\.STATISTICS/i.test(sql)) {
+        if (/TABLE_NAME = 'meals'/i.test(sql) && /uq_meals_user_date_type/i.test(sql)) {
+          return [indexes.has('uq_meals_user_date_type')
+            ? [{ INDEX_NAME: 'uq_meals_user_date_type' }]
+            : [], []];
+        }
         return [indexes.has('idx_meal_items_custom_food')
           ? [{ INDEX_NAME: 'idx_meal_items_custom_food' }]
           : [], []];
@@ -55,10 +73,14 @@ function createLegacySchemaPool() {
       }
       if (/ADD COLUMN custom_food_id/i.test(sql)) {
         columns.set('custom_food_id', { COLUMN_NAME: 'custom_food_id', IS_NULLABLE: 'YES' });
+      } else if (/ADD COLUMN historical_food_name/i.test(sql)) {
+        columns.set('historical_food_name', { COLUMN_NAME: 'historical_food_name', IS_NULLABLE: 'YES' });
       } else if (/MODIFY COLUMN food_id INT NULL/i.test(sql)) {
         columns.set('food_id', { COLUMN_NAME: 'food_id', IS_NULLABLE: 'YES' });
       } else if (/ADD INDEX idx_meal_items_custom_food/i.test(sql)) {
         indexes.add('idx_meal_items_custom_food');
+      } else if (/ADD UNIQUE KEY uq_meals_user_date_type/i.test(sql)) {
+        indexes.add('uq_meals_user_date_type');
       } else if (/ADD CONSTRAINT fk_items_custom_food/i.test(sql)) {
         foreignKeys.add('fk_items_custom_food');
       }
@@ -72,10 +94,12 @@ test('meal item migration upgrades a legacy schema and is idempotent', async () 
 
   const changes = await migrateMealItemSchema(pool);
   assert.deepEqual(changes, [
+    'added meal_items.historical_food_name',
     'added meal_items.custom_food_id',
     'made meal_items.food_id nullable',
     'indexed meal_items.custom_food_id',
-    'linked meal_items.custom_food_id to custom_foods'
+    'linked meal_items.custom_food_id to custom_foods',
+    'added uq_meals_user_date_type'
   ]);
   assert.deepEqual(await migrateMealItemSchema(pool), []);
   assert.ok(pool.statements.every((sql) => !/^\s*(DROP|TRUNCATE|DELETE\s+FROM)\b/im.test(sql)));
@@ -161,17 +185,49 @@ test('meal service transaction persists repeated and custom foods with correct t
         { custom_food_id: customFood.custom_food_id, quantity_grams: 25 }
       ]
     });
+    await logMeal(owner.insertId, {
+      meal_date: '2025-01-03',
+      meal_type: 'breakfast',
+      items: [{ food_id: food.insertId, quantity_grams: 25 }]
+    });
+    await logMeal(owner.insertId, {
+      meal_date: '2025-01-03',
+      meal_type: 'lunch',
+      items: [{ food_id: food.insertId, quantity_grams: 40 }]
+    });
+    await logMeal(owner.insertId, {
+      meal_date: '2025-01-03',
+      meal_type: 'lunch',
+      items: [{ food_id: food.insertId, quantity_grams: 60 }]
+    });
 
     const saved = await getMealsByDate(owner.insertId, '2025-01-03');
-    assert.equal(saved.meals.length, 1);
-    assert.equal(saved.meals[0].items.length, 3);
+    assert.equal(saved.meals.length, 2);
+    assert.equal(saved.meals[0].items.length, 4);
     assert.deepEqual(saved.daily_totals, {
-      calories: 200,
-      protein: 20,
-      carbs: 40,
-      fat: 10,
-      fibre: 5.5
+      calories: 325,
+      protein: 32.5,
+      carbs: 65,
+      fat: 16.25,
+      fibre: 9.25
     });
+    const firstItem = saved.meals[0].items[0];
+    await updateMealItem(owner.insertId, firstItem.meal_item_id, 200);
+    await updateMealItem(owner.insertId, firstItem.meal_item_id, 33);
+    await updateMealItem(owner.insertId, firstItem.meal_item_id, 100);
+    const edited = await getMealsByDate(owner.insertId, '2025-01-03');
+    assert.equal(
+      edited.meals[0].items.find((item) => item.meal_item_id === firstItem.meal_item_id).quantity_grams,
+      100
+    );
+    const repeatedEditItem = edited.meals[0].items.find((item) => item.meal_item_id === firstItem.meal_item_id);
+    assert.equal(repeatedEditItem.calories, 100);
+    assert.equal(repeatedEditItem.protein, 10);
+    assert.equal(repeatedEditItem.carbs, 20);
+    assert.equal(repeatedEditItem.fat, 5);
+    await deleteMealItem(owner.insertId, firstItem.meal_item_id);
+    const removed = await getMealsByDate(owner.insertId, '2025-01-03');
+    assert.equal(removed.meals[0].items.length, 3);
     await assert.rejects(
       deleteCustomFood(owner.insertId, customFood.custom_food_id),
       /used in saved meals/
@@ -186,7 +242,7 @@ test('meal service transaction persists repeated and custom foods with correct t
       /Custom food not found or access denied/
     );
     assert.equal((await getMealsByDate(other.insertId, '2025-01-03')).meals.length, 0);
-    assert.equal((await getMealsByDate(owner.insertId, '2025-01-03')).meals.length, 1);
+    assert.equal((await getMealsByDate(owner.insertId, '2025-01-03')).meals.length, 2);
   } finally {
     if (users.length) {
       await db.query(`DELETE FROM users WHERE user_id IN (${users.map(() => '?').join(',')})`, users);

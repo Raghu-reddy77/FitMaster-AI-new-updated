@@ -15,8 +15,12 @@ async function getDaily(req, res, next) {
 async function getWeekly(req, res, next) {
   try {
     const userId = req.user.userId;
-    const { end_date } = req.query;
-    const result = await progressService.getWeeklyProgress(userId, end_date);
+    const { end_date, include_empty_days } = req.query;
+    const result = await progressService.getWeeklyProgress(
+      userId,
+      end_date,
+      include_empty_days === true
+    );
     return sendSuccess(res, 200, 'Weekly progress retrieved successfully.', result);
   } catch (error) {
     next(error);

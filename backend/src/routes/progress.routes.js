@@ -19,6 +19,7 @@ router.get(
   '/weekly',
   query('end_date').optional({ checkFalsy: true }).custom(isValidDateString)
     .withMessage('End date must be a valid YYYY-MM-DD date.'),
+  query('include_empty_days').optional().isBoolean().toBoolean(),
   validate,
   progressController.getWeekly
 );

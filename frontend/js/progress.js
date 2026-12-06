@@ -56,6 +56,18 @@ function normalizeWeighIns(rows) {
   }).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || Number(a.id) - Number(b.id));
 }
 
+function calculateHydrationFulfillmentRate(days) {
+  const trackedDays = (Array.isArray(days) ? days : []).filter((day) => {
+    const consumed = Number(day.consumed);
+    const target = Number(day.target);
+    return Number.isFinite(consumed) && Number.isFinite(target) && target > 0;
+  });
+  if (trackedDays.length === 0) return null;
+
+  const fulfilledDays = trackedDays.filter((day) => Number(day.consumed) >= Number(day.target)).length;
+  return Math.round((fulfilledDays / trackedDays.length) * 100);
+}
+
 let activeTab = 'macros';
 let activeChartInstance = null;
 let weighInsData = [];
@@ -143,7 +155,7 @@ async function loadAnalyticsData() {
     weighInsData = [];
   }
 
-  // Load only dates containing genuine meal or water records.
+  // Weekly hydration fills zero-intake dates only when actual water history exists.
   await buildWeeklyNutritionData();
 
   // 3. Update KPI cards
@@ -162,7 +174,9 @@ async function buildWeeklyNutritionData() {
 
   try {
     // Use backend /progress/weekly endpoint (returns 7 days)
-    const res = await api.get('/progress/weekly');
+    const res = await api.get(
+      `/progress/weekly?end_date=${encodeURIComponent(getLocalDateStr())}&include_empty_days=true`
+    );
     const rows = Array.isArray(res?.data) ? res.data : [];
 
     rows.filter((row) => row.has_meals).forEach((row) => {
@@ -177,15 +191,17 @@ async function buildWeeklyNutritionData() {
       });
     });
 
-    rows.filter((row) => row.has_water).forEach((row) => {
-      const dayName = new Date(row.day_date + 'T12:00:00').toLocaleDateString([], { weekday: 'short' });
-      weeklyWaterData.push({
-        date: row.day_date,
-        day: dayName,
-        consumed: row.water || 0,
-        target: row.targets?.water_ml ?? targetGoals.water
+    if (rows.some((row) => row.has_water)) {
+      rows.forEach((row) => {
+        const dayName = new Date(row.day_date + 'T12:00:00').toLocaleDateString([], { weekday: 'short' });
+        weeklyWaterData.push({
+          date: row.day_date,
+          day: dayName,
+          consumed: Number(row.water) || 0,
+          target: row.targets?.water_ml ?? 2500
+        });
       });
-    });
+    }
   } catch (e) {
     console.warn('Could not load authenticated nutrition history:', e);
   }
@@ -228,11 +244,9 @@ function updateKPISummaries() {
   }
 
   // Hydration rate
-  const totalWaterDays = weeklyWaterData.length;
-  const fulfilledDays = weeklyWaterData.filter((d) => d.consumed > 0 && d.consumed >= d.target).length;
-  const rate = totalWaterDays > 0 ? Math.round((fulfilledDays / totalWaterDays) * 100) : 0;
+  const rate = calculateHydrationFulfillmentRate(weeklyWaterData);
   const kpiHydration = document.getElementById('kpi-hydration-rate');
-  if (kpiHydration) kpiHydration.textContent = totalWaterDays > 0 ? `${rate}%` : '—%';
+  if (kpiHydration) kpiHydration.textContent = rate === null ? '—%' : `${rate}%`;
 }
 
 /**

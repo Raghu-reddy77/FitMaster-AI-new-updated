@@ -39,6 +39,39 @@ async function migrateMealItemSchema(pool) {
   }
 
   const migrationsApplied = [];
+  const currentInitialColumns = await getMealItemColumns(pool);
+  if (!currentInitialColumns.has('historical_food_name')) {
+    try {
+      await pool.query(
+        'ALTER TABLE meal_items ADD COLUMN historical_food_name VARCHAR(255) NULL AFTER custom_food_id'
+      );
+      migrationsApplied.push('added meal_items.historical_food_name');
+    } catch (error) {
+      const latestColumns = await getMealItemColumns(pool);
+      if (!latestColumns.has('historical_food_name')) throw error;
+    }
+  }
+
+  const historicalColumns = await getMealItemColumns(pool);
+  if (historicalColumns.has('historical_food_name')) {
+    const [items] = await pool.query(`
+      SELECT mi.meal_item_id,
+             COALESCE(f.food_name, cf.food_name) AS food_name
+      FROM meal_items mi
+      LEFT JOIN foods f ON f.food_id = mi.food_id
+      LEFT JOIN custom_foods cf ON cf.custom_food_id = mi.custom_food_id
+      WHERE mi.historical_food_name IS NULL
+    `);
+    for (const item of items) {
+      if (item.food_name) {
+        await pool.query(
+          'UPDATE meal_items SET historical_food_name = ? WHERE meal_item_id = ?',
+          [item.food_name, item.meal_item_id]
+        );
+      }
+    }
+  }
+
   if (!initialColumns.has('custom_food_id')) {
     try {
       await pool.query('ALTER TABLE meal_items ADD COLUMN custom_food_id INT NULL AFTER food_id');
@@ -47,6 +80,7 @@ async function migrateMealItemSchema(pool) {
       const currentColumns = await getMealItemColumns(pool);
       if (!currentColumns.has('custom_food_id')) throw error;
     }
+
   }
 
   const foodIdColumn = (await getMealItemColumns(pool)).get('food_id');
@@ -106,6 +140,67 @@ async function migrateMealItemSchema(pool) {
            AND REFERENCED_TABLE_NAME = 'custom_foods'`
       );
       if (currentForeignKeys.length === 0) throw error;
+    }
+  }
+
+  const [mealIndexes] = await pool.query(
+    `SELECT INDEX_NAME
+     FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'meals'
+       AND INDEX_NAME = 'uq_meals_user_date_type'`
+  );
+  if (mealIndexes.length === 0) {
+    const [duplicates] = await pool.query(`
+      SELECT MIN(meal_id) AS keeper_id,
+             COUNT(*) AS duplicate_count
+      FROM meals
+      GROUP BY user_id, meal_date, meal_type
+      HAVING COUNT(*) > 1
+    `);
+    for (const duplicate of duplicates) {
+      const [rows] = await pool.query(
+        `SELECT m.meal_id
+         FROM meals m
+         JOIN meals k ON k.user_id = m.user_id
+           AND k.meal_date = m.meal_date
+           AND k.meal_type = m.meal_type
+         WHERE k.meal_id = ?
+           AND m.meal_id <> ?`,
+        [duplicate.keeper_id, duplicate.keeper_id]
+      );
+      for (const row of rows) {
+        await pool.query(
+          'UPDATE meal_items SET meal_id = ? WHERE meal_id = ?',
+          [duplicate.keeper_id, row.meal_id]
+        );
+        await pool.query('DELETE FROM meals WHERE meal_id = ?', [row.meal_id]);
+      }
+      await pool.query(`
+        UPDATE meals m
+        SET m.total_calories = COALESCE((SELECT SUM(mi.calories) FROM meal_items mi WHERE mi.meal_id = m.meal_id), 0),
+            m.total_protein = COALESCE((SELECT SUM(mi.protein) FROM meal_items mi WHERE mi.meal_id = m.meal_id), 0),
+            m.total_carbs = COALESCE((SELECT SUM(mi.carbs) FROM meal_items mi WHERE mi.meal_id = m.meal_id), 0),
+            m.total_fat = COALESCE((SELECT SUM(mi.fat) FROM meal_items mi WHERE mi.meal_id = m.meal_id), 0),
+            m.total_fibre = COALESCE((SELECT SUM(mi.fibre) FROM meal_items mi WHERE mi.meal_id = m.meal_id), 0)
+        WHERE m.meal_id = ?`,
+        [duplicate.keeper_id]
+      );
+    }
+    try {
+      await pool.query(
+        'ALTER TABLE meals ADD UNIQUE KEY uq_meals_user_date_type (user_id, meal_date, meal_type)'
+      );
+      migrationsApplied.push('added uq_meals_user_date_type');
+    } catch (error) {
+      const [currentIndexes] = await pool.query(
+        `SELECT INDEX_NAME
+         FROM INFORMATION_SCHEMA.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'meals'
+           AND INDEX_NAME = 'uq_meals_user_date_type'`
+      );
+      if (currentIndexes.length === 0) throw error;
     }
   }
 

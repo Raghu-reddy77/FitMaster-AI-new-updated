@@ -9,18 +9,20 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const jwt = require('../../backend/node_modules/jsonwebtoken');
+const { GoogleGenAI } = require('../../backend/node_modules/@google/genai');
 
 process.env.DB_HOST = '127.0.0.1';
 process.env.DB_PORT = '1';
 process.env.SQLITE_FILE = path.join(os.tmpdir(), `fitmaster-ai-chat-${process.pid}.sqlite`);
 process.env.JWT_SECRET = 'ai-chat-test-secret';
 process.env.GEMINI_API_KEY = 'test-gemini-key-not-real';
-process.env.GEMINI_TIMEOUT_MS = '100';
+process.env.GEMINI_TIMEOUT_MS = '1000';
 
 const db = require('../../backend/src/config/database');
 const app = require('../../backend/src/app');
 const userService = require('../../backend/src/services/user.service');
-const { GEMINI_MODEL, OUT_OF_SCOPE_REPLY } = require('../../backend/src/services/ai-chat.service');
+const aiChatService = require('../../backend/src/services/ai-chat.service');
+const { GEMINI_MODEL } = aiChatService;
 
 function sendJson(port, endpoint, body, token) {
   return new Promise((resolve, reject) => {
@@ -94,56 +96,75 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
   const token = jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: '5m' });
   const otherToken = jwt.sign({ userId: otherUserId }, process.env.JWT_SECRET, { expiresIn: '5m' });
   const rateLimitToken = jwt.sign({ userId: rateUserId }, process.env.JWT_SECRET, { expiresIn: '5m' });
-  const originalFetch = global.fetch;
   let providerCalls = 0;
   let providerRequest;
+  let providerHttpRequest;
+  let providerClientConfig;
   let providerMode = 'success';
 
-  global.fetch = async (url, options) => {
-    providerCalls += 1;
-    providerRequest = { url: String(url), options, body: JSON.parse(options.body) };
-    if (providerMode === 'timeout') {
-      return new Promise((resolve, reject) => {
-        options.signal.addEventListener('abort', () => {
-          const error = new Error('aborted');
-          error.name = 'AbortError';
-          reject(error);
-        }, { once: true });
-      });
-    }
-    if (providerMode === 'invalid-key') return { ok: false, status: 401 };
-    if (providerMode === 'body-timeout') {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => new Promise((resolve, reject) => {
-          options.signal.addEventListener('abort', () => {
-            const error = new Error('aborted while reading body');
-            error.name = 'AbortError';
-            reject(error);
-          }, { once: true });
-        })
-      };
-    }
-    const providerQuestion = String(providerRequest.body.contents.at(-1).parts[0].text);
-    const questionAnswers = {
-      'What are the benefits of eating oats?': 'Oats provide fibre and help support fullness.',
-      'Explain progressive overload in weight training.': 'Progressive overload means gradually increasing a training stimulus, such as weight or repetitions.',
-      'How much water should I drink during exercise?': 'During exercise, water needs depend on duration, intensity, and sweat loss; sip according to thirst and conditions.',
-      'Suggest a high-protein vegetarian breakfast.': 'A high-protein vegetarian breakfast can include Greek yogurt, oats, berries, and seeds.',
-      'What is the difference between protein and carbohydrates?': 'Protein supplies amino acids for tissue maintenance, while carbohydrates provide readily available energy.'
+  const createProviderClient = (apiKey) => {
+    providerClientConfig = { apiKey };
+    const client = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        fetch: async (url, options) => {
+          providerCalls += 1;
+          providerHttpRequest = {
+            url: String(url),
+            options,
+            body: JSON.parse(options.body)
+          };
+          const providerQuestion = String(providerHttpRequest.body.contents.at(-1).parts[0].text);
+
+          if (providerMode === 'timeout') {
+            return new Promise((resolve, reject) => {
+              options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+            });
+          }
+          if (providerMode === 'invalid-key' || providerMode === 'quota') {
+            const status = providerMode === 'invalid-key' ? 401 : 429;
+            return new Response(JSON.stringify({ error: { code: status, message: 'provider error' } }), {
+              status,
+              headers: { 'Content-Type': 'application/json' }
+            });
+          }
+          if (providerMode === 'network-error') {
+            const error = new Error('simulated network error');
+            error.code = 'ECONNRESET';
+            throw error;
+          }
+
+          const questionAnswers = {
+            'What are the benefits of eating oats?': 'Oats provide fibre and help support fullness.',
+            'Explain progressive overload in weight training.': 'Progressive overload means gradually increasing a training stimulus, such as weight or repetitions.',
+            'How much water should I drink during exercise?': 'During exercise, water needs depend on duration, intensity, and sweat loss; sip according to thirst and conditions.',
+            'Suggest a high-protein vegetarian breakfast.': 'A high-protein vegetarian breakfast can include Greek yogurt, oats, berries, and seeds.',
+            'What is the difference between protein and carbohydrates?': 'Protein supplies amino acids for tissue maintenance, while carbohydrates provide readily available energy.',
+            'Who won the last national election?': 'I focus on nutrition and fitness. What would you like to know about those topics?'
+          };
+          const matchedAnswer = Object.entries(questionAnswers).find(([question]) => providerQuestion.includes(question));
+          const reply = matchedAnswer ? matchedAnswer[1] : 'Pair lentils with a grain for a filling vegetarian meal.';
+          return new Response(JSON.stringify({
+            modelVersion: 'gemini-3.8-flash-test',
+            candidates: [{ content: { parts: [{ text: reply }] } }]
+          }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      }
+    });
+    const sdkGenerateContent = client.models.generateContent.bind(client.models);
+    client.models.generateContent = (request) => {
+      providerRequest = request;
+      return sdkGenerateContent(request);
     };
-    const matchedAnswer = Object.entries(questionAnswers).find(([question]) => providerQuestion.includes(question));
-    const reply = matchedAnswer ? matchedAnswer[1] : 'Pair lentils with a grain for a filling vegetarian meal.';
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
-        modelVersion: 'gemini-3.5-flash-lite-test',
-        candidates: [{ content: { parts: [{ text: reply }] } }]
-      })
-    };
+    return client;
   };
+
+  const originalGenerateChatReply = aiChatService.generateChatReply;
+  aiChatService.generateChatReply = (requestUserId, requestBody) =>
+    originalGenerateChatReply(requestUserId, requestBody, createProviderClient);
 
   try {
     const nutritionResponse = await sendJson(port, '/api/ai/chat', {
@@ -154,11 +175,16 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
     }, token);
     assert.equal(nutritionResponse.status, 200);
     assert.match(nutritionResponse.body.data.reply, /lentils/);
-    assert.equal(nutritionResponse.body.data.model, 'gemini-3.5-flash-lite-test');
-    assert.match(providerRequest.url, new RegExp(`/models/${GEMINI_MODEL}:generateContent$`));
-    assert.equal(providerRequest.options.headers['x-goog-api-key'], process.env.GEMINI_API_KEY);
-    assert.equal(providerRequest.body.contents.at(-1).role, 'user');
-    const prompt = providerRequest.body.contents.at(-1).parts[0].text;
+    assert.equal(nutritionResponse.body.data.model, 'gemini-3.8-flash-test');
+    assert.doesNotMatch(JSON.stringify(nutritionResponse.body), /test-gemini-key-not-real/);
+    assert.equal(providerRequest.model, GEMINI_MODEL);
+    assert.equal(providerClientConfig.apiKey, process.env.GEMINI_API_KEY);
+    assert.equal(providerRequest.config.httpOptions.timeout, 1000);
+    assert.equal(providerRequest.config.abortSignal instanceof AbortSignal, true);
+    assert.equal(providerRequest.contents.at(-1).role, 'user');
+    assert.match(providerHttpRequest.url, new RegExp(`/models/${GEMINI_MODEL}:generateContent$`));
+    assert.equal(new Headers(providerHttpRequest.options.headers).get('x-goog-api-key'), process.env.GEMINI_API_KEY);
+    const prompt = providerRequest.contents.at(-1).parts[0].text;
     assert.match(prompt, /"age_years":29/);
     assert.match(prompt, /"gender":"female"/);
     assert.match(prompt, /"height_cm":166/);
@@ -170,8 +196,8 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
     assert.match(prompt, new RegExp(`"carbohydrate_target_g":${ownerProfile.goal.carbs_g}`));
     assert.match(prompt, new RegExp(`"fat_target_g":${ownerProfile.goal.fat_g}`));
     assert.doesNotMatch(prompt, /108|61|lean_muscle_gain/);
-    assert.equal(providerRequest.body.contents[0].role, 'user');
-    assert.ok(providerRequest.body.systemInstruction.parts[0].text.includes('Do not diagnose illnesses'));
+    assert.equal(providerRequest.contents[0].role, 'user');
+    assert.ok(providerRequest.config.systemInstruction.includes('Do not diagnose illnesses'));
 
     const conversationQuestions = [
       'What are the benefits of eating oats?',
@@ -186,8 +212,8 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
       const response = await sendJson(port, '/api/ai/chat', { message: question, history: cumulativeHistory }, token);
       assert.equal(response.status, 200);
       assert.ok(response.body.data.reply);
-      assert.equal(providerRequest.body.contents.at(-1).parts[0].text.includes(question), true);
-      assert.notEqual(providerRequest.body.contents.at(-1).parts[0].text.includes('Suggest an Indian vegetarian meal'), true);
+      assert.equal(providerRequest.contents.at(-1).parts[0].text.includes(question), true);
+      assert.notEqual(providerRequest.contents.at(-1).parts[0].text.includes('Suggest an Indian vegetarian meal'), true);
       conversationReplies.push(response.body.data.reply);
       cumulativeHistory.push({ role: 'user', content: question });
       cumulativeHistory.push({ role: 'assistant', content: response.body.data.reply });
@@ -197,8 +223,10 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
     const callsBeforeUnrelated = providerCalls;
     const unrelated = await sendJson(port, '/api/ai/chat', { message: 'Who won the last national election?' }, token);
     assert.equal(unrelated.status, 200);
-    assert.equal(unrelated.body.data.reply, OUT_OF_SCOPE_REPLY);
-    assert.equal(providerCalls, callsBeforeUnrelated, 'unrelated prompts must be rejected before calling Gemini');
+    assert.match(unrelated.body.data.reply, /nutrition and fitness/);
+    assert.equal(providerCalls, callsBeforeUnrelated + 1, 'every assistant reply must come from the Gemini client');
+    assert.match(providerRequest.contents.at(-1).parts[0].text, /Who won the last national election/);
+    assert.match(providerRequest.contents.at(-1).parts[0].text, /available nutrition profile.*null/);
 
     const unauthorized = await sendJson(port, '/api/ai/chat', { message: 'How much protein should I eat?' });
     assert.equal(unauthorized.status, 401);
@@ -219,14 +247,20 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
     assert.equal(invalidKey.status, 502);
     assert.doesNotMatch(JSON.stringify(invalidKey.body), /test-gemini-key-not-real/);
 
+    providerMode = 'quota';
+    const quota = await sendJson(port, '/api/ai/chat', { message: 'How can I add more fibre to meals?' }, otherToken);
+    assert.equal(quota.status, 503);
+    assert.match(quota.body.message, /usage limit/i);
+
     providerMode = 'timeout';
     const timeout = await sendJson(port, '/api/ai/chat', { message: 'What should I eat after a workout?' }, otherToken);
     assert.equal(timeout.status, 504);
     assert.match(timeout.body.message, /timed out/i);
 
-    providerMode = 'body-timeout';
-    const bodyTimeout = await sendJson(port, '/api/ai/chat', { message: 'How can I hydrate during a workout?' }, otherToken);
-    assert.equal(bodyTimeout.status, 504);
+    providerMode = 'network-error';
+    const networkFailure = await sendJson(port, '/api/ai/chat', { message: 'How can I hydrate during a workout?' }, otherToken);
+    assert.equal(networkFailure.status, 502);
+    assert.doesNotMatch(JSON.stringify(networkFailure.body), /test-gemini-key-not-real/);
 
     providerMode = 'success';
     for (let index = 0; index < 10; index += 1) {
@@ -236,7 +270,7 @@ test('authenticated Gemini chat enforces scope, privacy, validation, and provide
     const rateLimited = await sendJson(port, '/api/ai/chat', { message: 'What is a balanced meal?' }, rateLimitToken);
     assert.ok(rateLimited.headers['retry-after']);
   } finally {
-    global.fetch = originalFetch;
+    aiChatService.generateChatReply = originalGenerateChatReply;
     await new Promise((resolve) => server.close(resolve));
     await db.query('DELETE FROM users WHERE user_id IN (?, ?, ?)', [userId, otherUserId, rateUserId]);
   }

@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Primary Node.js & Express REST API Backend for FitMaster AI - Intelligent Nutrition Tracker",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
@@ -22,6 +25,7 @@
   "author": "FitMaster AI Team",
   "license": "ISC",
   "dependencies": {
+    "@google/genai": "^2.32.0",
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^13.0.3",
     "cors": "^2.8.5",

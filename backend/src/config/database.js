@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { migrateMealItemSchema } = require('./mealItemSchemaMigration');
 const { migrateHydrationHistorySchema } = require('./hydrationHistorySchemaMigration');
+const { ensureHistoricalFoodNameColumn } = require('./historicalFoodNameSchemaMigration');
 require('dotenv').config({ path: path.resolve(__dirname, '../../../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
@@ -500,9 +501,16 @@ async function testConnection() {
     conn.release();
 
     let schemaMigrations = [];
-    let hydrationHistoryMigrations = [];
-    if (process.env.NODE_ENV !== 'production' && dbConfig.database === 'fitmaster') {
+    let hydrationHistoryMigrations = null;
+    let historicalFoodNameMigration = null;
+    if (process.env.NODE_ENV === 'production') {
+      if (dbConfig.database !== 'fitmaster_ai') {
+        throw new Error('Production database must remain fitmaster_ai.');
+      }
+      historicalFoodNameMigration = await ensureHistoricalFoodNameColumn(testPool);
+    } else if (dbConfig.database === 'fitmaster') {
       schemaMigrations = await migrateMealItemSchema(testPool);
+      hydrationHistoryMigrations = [];
       try {
         hydrationHistoryMigrations = await migrateHydrationHistorySchema(testPool);
       } catch (error) {
@@ -519,9 +527,14 @@ async function testConnection() {
     if (schemaMigrations.length > 0) {
       console.log(`[DB Migration]: ${schemaMigrations.join('; ')}`);
     }
-    console.log(`[DB Migration]: nutrition_goals_history ${hydrationHistoryMigrations.length
-      ? hydrationHistoryMigrations.join('; ')
-      : 'verified; no changes required'}`);
+    if (historicalFoodNameMigration !== null) {
+      console.log(`[DB Migration]: meal_items.historical_food_name ${historicalFoodNameMigration ? 'added' : 'verified; no changes required'}`);
+    }
+    if (hydrationHistoryMigrations !== null) {
+      console.log(`[DB Migration]: nutrition_goals_history ${hydrationHistoryMigrations.length
+        ? hydrationHistoryMigrations.join('; ')
+        : 'verified; no changes required'}`);
+    }
     console.log(`  MySQL Version  : ${rows[0]?.mysql_version || '8.x'}`);
     console.log(`  Active Database: ${rows[0]?.current_db || dbConfig.database}`);
     console.log(`  Host / Port    : ${dbConfig.host}:${dbConfig.port}`);

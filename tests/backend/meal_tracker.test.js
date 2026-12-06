@@ -204,6 +204,14 @@ test('meal service transaction persists repeated and custom foods with correct t
     const saved = await getMealsByDate(owner.insertId, '2025-01-03');
     assert.equal(saved.meals.length, 2);
     assert.equal(saved.meals[0].items.length, 4);
+    const savedNames = await db.query(
+      'SELECT historical_food_name FROM meal_items WHERE meal_id = ? ORDER BY meal_item_id',
+      [saved.meals[0].meal_id]
+    );
+    assert.deepEqual(
+      savedNames.map((item) => item.historical_food_name),
+      ['Meal Test Grain', 'Meal Test Grain', 'Meal Test Custom', 'Meal Test Grain']
+    );
     assert.deepEqual(saved.daily_totals, {
       calories: 325,
       protein: 32.5,

@@ -30,6 +30,31 @@ This directory contains the relational database schema, initial seed data, and a
 
 ## Setup Instructions
 
+### Render production historical-food-name migration
+
+The production backend performs one targeted, idempotent migration during
+startup: it adds `meal_items.historical_food_name VARCHAR(255) NULL` only when
+the selected database is exactly `fitmaster_ai`. It verifies the column before
+the server starts. This production path does not run the broader meal-item
+migration, backfill rows, or modify existing meal records. Do not set or copy
+production database credentials into the local root `.env`.
+
+Before deploying this change, take a TiDB Cloud backup/snapshot of the existing
+production database. Keep the existing Render `DB_NAME=fitmaster_ai` and all
+other database settings unchanged. After the existing Render service restarts,
+confirm its startup log reports the column as added or already verified, then
+check the production schema with:
+
+```sql
+SELECT DATABASE();
+SHOW COLUMNS FROM meal_items LIKE 'historical_food_name';
+```
+
+`SELECT DATABASE()` must return `fitmaster_ai`; the column must be nullable
+`varchar(255)`. Then save a meal using a dedicated production QA account and
+confirm the API returns success and the saved item name. Do not use a real
+user's account or run the staging initializer against production.
+
 ### TiDB Cloud Staging
 
 For the staging database configured as `DB_NAME=fitmaster` in the project-root
@@ -54,14 +79,12 @@ mysql -u root -p < database/schema.sql
 mysql -u root -p fitmaster_ai < database/seed.sql
 ```
 
-On a legacy database, the backend checks `INFORMATION_SCHEMA` at startup,
-creates `nutrition_goals_history` if it is missing, and adds the missing
-`meal_items.custom_food_id` column, nullable regular-food reference, indexes,
-and custom-food foreign key. Existing goal-history tables are validated before
-use; incompatible columns cause a logged startup failure rather than a
-destructive rebuild. These changes preserve existing records. Production
-credentials must have the corresponding DDL permissions; a migration failure
-prevents the backend from starting in production.
+On non-production staging (`DB_NAME=fitmaster`), the backend checks
+`INFORMATION_SCHEMA` at startup and applies the broader meal-item and hydration
+history migrations. These are not run on production. Production startup only
+applies the targeted additive historical-food-name migration described above;
+it requires DDL permission and fails startup explicitly if the column cannot
+be verified.
 
 ### Option B: Windows Command Prompt / PowerShell
 ```cmd

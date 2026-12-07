@@ -2,7 +2,7 @@ const { GoogleGenAI } = require('@google/genai');
 const { getUserProfile } = require('./user.service');
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
-const GEMINI_TIMEOUT_MS = Math.min(30000, Math.max(1000, Number(process.env.GEMINI_TIMEOUT_MS) || 15000));
+const GEMINI_TIMEOUT_MS = Math.min(60000, Math.max(1000, Number(process.env.GEMINI_TIMEOUT_MS) || 15000));
 
 const SYSTEM_INSTRUCTION = `You are FitMaster AI, a specialized nutrition and fitness assistant.
 Only answer questions about food and nutrition; calories and macronutrients; protein, carbohydrates, fats, and fibre; Indian vegetarian and non-vegetarian meal planning; weight loss and healthy weight gain; muscle building; workout nutrition; hydration; pre-workout and post-workout meals; general nutrition-related health education; and sleep or recovery as they relate to fitness.
